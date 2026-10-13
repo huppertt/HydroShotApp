@@ -94,7 +94,7 @@ struct DrinkProfileSelectionScreen: View {
             AppPalette.background.ignoresSafeArea()
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("Who had a HydroShot?")
+                    Text("Who had a drink?")
                         .font(.largeTitle.bold())
                     Text("Choose the profile to add this drink to.")
                         .foregroundStyle(.secondary)
@@ -196,12 +196,12 @@ struct DrinkLogScreen: View {
         ZStack {
             AppPalette.background.ignoresSafeArea()
             VStack(spacing: 18) {
-                Text("Log HydroShot Drink")
+                Text("Log Brain Wave drink")
                     .font(.largeTitle.bold())
                 Text("Profile: \(profile.name)")
                     .font(.headline)
                     .foregroundStyle(AppPalette.cyan)
-                Text("Select the approximate time of drink.")
+                Text("Select the approximate time you had Brain Wave.")
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
 
@@ -210,7 +210,7 @@ struct DrinkLogScreen: View {
                     .frame(height: 190)
                     .background(AppPalette.card, in: RoundedRectangle(cornerRadius: 18))
 
-                Text("You can backdate the drink time or choose up to two hours from now.")
+                Text("You can backdate when you had Brain Wave or choose up to two hours from now.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -222,7 +222,7 @@ struct DrinkLogScreen: View {
                 }
 
                 Button(action: saveDrink) {
-                    Label("Save drink time", systemImage: "checkmark")
+                    Label("Save Brain Wave time", systemImage: "checkmark")
                         .font(.headline)
                         .frame(maxWidth: .infinity)
                         .padding()
@@ -233,7 +233,7 @@ struct DrinkLogScreen: View {
             .padding()
             .frame(maxWidth: 520)
         }
-        .navigationTitle("HydroShot")
+        .navigationTitle("Brain Wave log")
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -260,7 +260,7 @@ struct DrinkLogScreen: View {
                     return
                 }
             }
-            errorMessage = "The drink time could not be saved: \(saveError)"
+            errorMessage = "The Brain Wave log could not be saved: \(saveError)"
         }
     }
 

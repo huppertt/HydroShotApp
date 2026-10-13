@@ -48,7 +48,7 @@ struct QuickSessionScreen: View {
                     .background(AppPalette.card, in: Capsule())
                     .accessibilityLabel("\(controller.secondsRemaining) seconds remaining")
 
-                Label("Recording NIRS\(device.includesEEG ? " and EEG" : "") data", systemImage: "waveform.path")
+                Label("Recording \(device.subtitle) data", systemImage: "waveform.path")
                     .font(.headline)
                     .foregroundStyle(AppPalette.cyan)
                 Text("No live brain measurements are shown during this session.")
@@ -325,18 +325,24 @@ struct SummaryBrainMetrics {
     let bloodFlowLevel: Double
     let eegPowerLevel: Double
 
-    init(_ metrics: SessionSummaryMetrics?, intake: SessionSummaryMetrics? = nil) {
+    init(
+        _ metrics: SessionSummaryMetrics?,
+        intake: SessionSummaryMetrics? = nil,
+        emphasizeLiveChanges: Bool = false
+    ) {
         let reference = intake ?? metrics
         tissueOxygenLevel = Self.level(
             difference: Self.difference(
                 metrics?.tissueOxygenSaturationPercent,
                 reference?.tissueOxygenSaturationPercent
             ),
-            scale: 5.0
+            scale: emphasizeLiveChanges ? 1.5 : 5.0,
+            centered: emphasizeLiveChanges
         )
         bloodFlowLevel = Self.level(
             difference: Self.difference(metrics?.cerebralBloodFlowAU, reference?.cerebralBloodFlowAU),
-            scale: 2.0
+            scale: emphasizeLiveChanges ? 0.5 : 2.0,
+            centered: emphasizeLiveChanges
         )
 
         let eegDifferences = [
@@ -346,7 +352,11 @@ struct SummaryBrainMetrics {
         let meanEEGDifference = eegDifferences.isEmpty
             ? nil
             : eegDifferences.reduce(0, +) / Double(eegDifferences.count)
-        eegPowerLevel = Self.level(difference: meanEEGDifference, scale: 0.025)
+        eegPowerLevel = Self.level(
+            difference: meanEEGDifference,
+            scale: emphasizeLiveChanges ? 0.015 : 0.025,
+            centered: emphasizeLiveChanges
+        )
     }
 
     private static func difference(_ value: Double?, _ reference: Double?) -> Double? {
@@ -354,8 +364,12 @@ struct SummaryBrainMetrics {
         return value - reference
     }
 
-    private static func level(difference: Double?, scale: Double) -> Double {
+    private static func level(difference: Double?, scale: Double, centered: Bool) -> Double {
         guard let difference else { return 0.06 }
+        if centered {
+            let normalized = min(1, max(-1, difference / scale))
+            return 0.5 + 0.44 * normalized
+        }
         let normalized = min(1, max(0, difference / scale))
         return 0.06 + (0.92 - 0.06) * pow(normalized, 0.65)
     }
@@ -536,6 +550,7 @@ struct SessionSummaryScreen: View {
     let openProfile: () -> Void
     let openDrinkLog: () -> Void
     let runAnotherQuickScan: (RecordingSession) -> Void
+    let runAnotherScan: () -> Void
     let showFeature: (String) -> Void
     let returnHome: () -> Void
 
@@ -644,10 +659,10 @@ struct SessionSummaryScreen: View {
                     .padding(.vertical, 10)
                     .background(AppPalette.card, in: RoundedRectangle(cornerRadius: 16))
 
-                    Button("Return to welcome screen", action: returnHome)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppPalette.cyan)
-                        .padding(.bottom, 10)
+                    PostScanNavigationActions(
+                        runAnotherScan: currentSession == nil ? nil : runAnotherScan,
+                        returnWelcome: returnHome
+                    )
                 }
                 .padding()
                 .frame(maxWidth: 760)
@@ -678,13 +693,13 @@ struct SessionSummaryScreen: View {
     private var drinkFollowup: some View {
         if !hasDrinkToday {
             VStack(spacing: 10) {
-                Text("Did you have a HydroShot today?")
+                Text("Did you have a drink today?")
                     .font(.headline)
                 Button(action: {
                     loggedDrinkFromSummary = true
                     openDrinkLog()
                 }) {
-                    Label("Log HydroShot Drink", systemImage: "cup.and.saucer")
+                    Label("Log Brain Wave", systemImage: "cup.and.saucer")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding()
@@ -753,7 +768,7 @@ struct SessionSummaryScreen: View {
             }
             Text(session.summaryError.map { "Some summary metrics could not be calculated: \($0)" }
                  ?? (isTedProfile
-                     ? "Metrics are estimates. Absolute HbO₂/HbR and tissue oxygen use provisional on-head calibration; Muse currently reuses Mendi calibration. Values are not clinically validated."
+                     ? "Metrics are estimates. Absolute HbO₂/HbR and tissue oxygen use provisional on-head calibration. Values are not clinically validated."
                      : "Values are estimates from this recording."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -769,7 +784,7 @@ struct SessionSummaryScreen: View {
                 }
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(AppPalette.cyan)
-                .disabled(session.nirsFilePath == nil || session.durationSeconds < 60)
+                .disabled(!session.device.includesFNIRS || session.nirsFilePath == nil || session.durationSeconds < 60)
             }
 
             if !session.qualityPassed {

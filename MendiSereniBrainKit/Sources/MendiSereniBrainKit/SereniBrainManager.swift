@@ -9,6 +9,53 @@ import Foundation
 import CoreBluetooth
 import Combine
 
+public struct EEGStreamDiagnostics: Equatable {
+    public private(set) var packetCount = 0
+    public private(set) var malformedPacketCount = 0
+    public private(set) var receivedSampleCount = 0
+    public private(set) var missingSampleCount = 0
+    public private(set) var duplicateSampleCount = 0
+    public private(set) var sampleCounterResetCount = 0
+    public private(set) var nonStandardPacketLengthCount = 0
+    public private(set) var minimumPacketLength: Int?
+    public private(set) var maximumPacketLength: Int?
+
+    public init() {}
+
+    fileprivate mutating func recordPacketLength(_ length: Int) {
+        packetCount += 1
+        minimumPacketLength = min(minimumPacketLength ?? length, length)
+        maximumPacketLength = max(maximumPacketLength ?? length, length)
+        if length != 92 { nonStandardPacketLengthCount += 1 }
+    }
+
+    fileprivate mutating func recordMalformedPacket() {
+        malformedPacketCount += 1
+    }
+
+    fileprivate mutating func recordSamples(_ count: Int, tracker: EEGSampleCounterTracker) {
+        receivedSampleCount += count
+        missingSampleCount = tracker.missingSamples
+        duplicateSampleCount = tracker.duplicateSamples
+        sampleCounterResetCount = tracker.counterResets
+    }
+
+    public var summary: String {
+        let lengths: String
+        if let minimumPacketLength, let maximumPacketLength {
+            lengths = minimumPacketLength == maximumPacketLength
+                ? "\(minimumPacketLength) B"
+                : "\(minimumPacketLength)–\(maximumPacketLength) B"
+        } else {
+            lengths = "no frames"
+        }
+        return "EEG BLE: \(packetCount) packets (\(lengths)), \(receivedSampleCount) samples, "
+            + "\(missingSampleCount) missing counters, \(duplicateSampleCount) duplicates, "
+            + "\(malformedPacketCount) malformed frames, \(nonStandardPacketLengthCount) non-92-byte frames, "
+            + "\(sampleCounterResetCount) counter resets."
+    }
+}
+
 public final class EEGManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     
     // Shared instance so the device-connect screen and the data acquisition view control the
@@ -28,6 +75,7 @@ public final class EEGManager: NSObject, ObservableObject, CBCentralManagerDeleg
     
     @Published public var eegdata = [Double]()
     @Published public var accdata = Array(repeating: [Double](), count: 6)
+    public private(set) var streamDiagnostics = EEGStreamDiagnostics()
     
     @Published public var collecting = false
     @Published public var eeg_data_cnt = 0
@@ -35,6 +83,7 @@ public final class EEGManager: NSObject, ObservableObject, CBCentralManagerDeleg
     
     private var dataCharacteristic: CBCharacteristic?
     private var commandCharacteristic: CBCharacteristic?
+    private var sampleCounterTracker = EEGSampleCounterTracker()
     
     // UUIDs from Python
     let dataUUID = CBUUID(string: "8653000b-43e6-47b7-9cb0-5fc21d4ae340")
@@ -60,6 +109,8 @@ public final class EEGManager: NSObject, ObservableObject, CBCentralManagerDeleg
             self.accdata =
               Array(repeating: [Double](), count: 6)
             self.eegdata = [Double]()
+            self.streamDiagnostics = EEGStreamDiagnostics()
+            self.sampleCounterTracker.reset()
         
             self.acc_data_cnt = -1
             self.eeg_data_cnt = -1
@@ -96,7 +147,7 @@ public final class EEGManager: NSObject, ObservableObject, CBCentralManagerDeleg
     override init() {
         super.init()
         // 1. Initialize the Central Manager
-        self.centralManager = CBCentralManager(delegate: self, queue: nil)
+        self.centralManager = CBCentralManager(delegate: self, queue: .main)
     }
     
     // 2. REQUIRED: Check the Bluetooth hardware state
@@ -239,46 +290,30 @@ public final class EEGManager: NSObject, ObservableObject, CBCentralManagerDeleg
             decodePacket(packet)
         }
     func decodePacket(_ packet: Data) {
-        
-        
-        
-         
-        DispatchQueue.main.async {
-            let decoded = decode_eeg(packet)
-            
-            let acc = decoded["acc"] ?? []
-            let eeg = decoded["eeg"] ?? []
-            
-            // decode_eeg returns empty arrays for a truncated/malformed packet (e.g. one that
-            // arrives right as the BLE link drops) -- skip this sample rather than crashing on
-            // an out-of-range index below.
-            guard acc.count == 6, eeg.count == 10 else {
-                return
-            }
-            
-            let acc_x = acc[0]
-            let acc_y = acc[1]
-            let acc_z = acc[2]
-            let ang_x = acc[3]
-            let ang_y = acc[4]
-            let ang_z = acc[5]
-            
-            for i in 0..<10 {
-                self.eegdata.append(eeg[i])
-                self.eeg_data_cnt = self.eeg_data_cnt + 1
-            }
-            
-            self.accdata[0].append(acc_x)
-            self.accdata[1].append(acc_y)
-            self.accdata[2].append(acc_z)
-            self.accdata[3].append(ang_x)
-            self.accdata[4].append(ang_y)
-            self.accdata[5].append(ang_z)
-            
-            
-            self.acc_data_cnt = self.acc_data_cnt + 1
-           
+        guard collecting else { return }
+        streamDiagnostics.recordPacketLength(packet.count)
+
+        let decoded = decode_eeg(packet)
+        let acc = decoded["acc"] ?? []
+        let eeg = decoded["eeg"] ?? []
+        let rawCounters = decoded["sampleCounter"] ?? []
+        guard packet.count >= 92, acc.count == 6, eeg.count == 10, rawCounters.count == 10 else {
+            streamDiagnostics.recordMalformedPacket()
+            return
         }
+
+        let counters = rawCounters.map { UInt16($0) }
+        sampleCounterTracker.append(counters)
+        streamDiagnostics.recordSamples(eeg.count, tracker: sampleCounterTracker)
+
+        for index in eeg.indices {
+            eegdata.append(eeg[index])
+            eeg_data_cnt += 1
+        }
+        for index in acc.indices {
+            accdata[index].append(acc[index])
+        }
+        acc_data_cnt += 1
     }
     
   

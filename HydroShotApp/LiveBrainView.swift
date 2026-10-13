@@ -5,11 +5,75 @@ import MendiSereniBrainKit
 import SwiftData
 import SwiftUI
 
+enum LiveBrainMeasurement: String, CaseIterable, Identifiable {
+    case heartRate
+    case tissueOxygen
+    case bloodFlow
+    case alphaPower
+    case betaPower
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .heartRate: "Heart rate"
+        case .tissueOxygen: "Tissue oxygen"
+        case .bloodFlow: "Cerebral blood flow"
+        case .alphaPower: "Alpha / delta power"
+        case .betaPower: "Beta / delta power"
+        }
+    }
+
+    var suffix: String {
+        switch self {
+        case .heartRate: "bpm"
+        case .tissueOxygen: "%"
+        case .bloodFlow: "a.u."
+        case .alphaPower, .betaPower: "ratio"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .heartRate: AppPalette.cyan
+        case .tissueOxygen: .blue
+        case .bloodFlow: AppPalette.green
+        case .alphaPower: .purple
+        case .betaPower: .yellow
+        }
+    }
+
+    var decimalPlaces: Int {
+        switch self {
+        case .alphaPower, .betaPower: 2
+        case .heartRate, .tissueOxygen, .bloodFlow: 1
+        }
+    }
+
+    func value(in metrics: SessionSummaryMetrics) -> Double? {
+        switch self {
+        case .heartRate: metrics.heartRateBPM
+        case .tissueOxygen: metrics.tissueOxygenSaturationPercent
+        case .bloodFlow: metrics.cerebralBloodFlowAU
+        case .alphaPower: metrics.alphaToDeltaRatio
+        case .betaPower: metrics.betaToDeltaRatio
+        }
+    }
+}
+
+struct LiveBrainMetricSample: Identifiable {
+    let id = UUID()
+    let elapsedSeconds: Int
+    let measurement: LiveBrainMeasurement
+    let value: Double
+}
+
 @MainActor
 final class LiveBrainController: ObservableObject {
     @Published private(set) var isRunning = false
     @Published private(set) var metrics: SessionSummaryMetrics?
     @Published private(set) var firstLiveMetrics: SessionSummaryMetrics?
+    @Published private(set) var metricHistory: [LiveBrainMetricSample] = []
     @Published private(set) var elapsedSeconds = 0
     @Published private(set) var statusMessage = "Start to begin live monitoring."
     @Published private(set) var errorMessage: String?
@@ -25,6 +89,7 @@ final class LiveBrainController: ObservableObject {
         errorMessage = nil
         metrics = nil
         firstLiveMetrics = nil
+        metricHistory = []
         elapsedSeconds = 0
 
         if device.usesMuseKit {
@@ -40,7 +105,7 @@ final class LiveBrainController: ObservableObject {
                 return
             }
             let configuration = MuseTaskConfiguration(
-                record: MuseRecordFlags(nirs: true, eeg: device.includesEEG, accel: false),
+                record: MuseRecordFlags(nirs: device.includesFNIRS, eeg: device.includesEEG, accel: false),
                 enableRealtimeProcessing: true,
                 enableNeuroFeedback: false,
                 expectedEvents: []
@@ -57,17 +122,14 @@ final class LiveBrainController: ObservableObject {
             muse.recordEvent(label: "live_brain_view_start", type: .startAcquisition)
         } else {
             let mendi = MendiManager.shared
-            guard mendi.isConnected else {
-                errorMessage = "The Mendi NIRS device is disconnected."
-                statusMessage = "Mendi is not connected."
+            guard (!device.includesFNIRS || mendi.isConnected),
+                  (!device.includesEEG || EEGManager.shared.isConnected)
+            else {
+                errorMessage = "A selected recording device is disconnected."
+                statusMessage = "A selected device is not connected."
                 return
             }
-            if device.includesEEG, !EEGManager.shared.isConnected {
-                errorMessage = "The SereniBrain EEG device is disconnected."
-                statusMessage = "SereniBrain is not connected."
-                return
-            }
-            mendi.startCollection()
+            if device.includesFNIRS { mendi.startCollection() }
             if device.includesEEG {
                 EEGManager.shared.startCollection()
             }
@@ -101,7 +163,7 @@ final class LiveBrainController: ObservableObject {
             }
             museRecordingDirectory = nil
         } else {
-            MendiManager.shared.stopCollection()
+            if device?.includesFNIRS == true { MendiManager.shared.stopCollection() }
             if device?.includesEEG == true {
                 EEGManager.shared.stopCollection()
             }
@@ -116,7 +178,7 @@ final class LiveBrainController: ObservableObject {
         elapsedSeconds = Int(Date().timeIntervalSince(startedAt))
 
         do {
-            let snapshot: (nirs: [String: [Double]], eeg: [String: [Double]]?, duration: TimeInterval)?
+            let snapshot: (nirs: [String: [Double]]?, eeg: [String: [Double]]?, duration: TimeInterval)?
             if device.usesMuseKit {
                 snapshot = try museSnapshot()
             } else {
@@ -133,6 +195,20 @@ final class LiveBrainController: ObservableObject {
                 duration: snapshot.duration
             )
             metrics = updatedMetrics
+            for measurement in LiveBrainMeasurement.allCases {
+                if let value = measurement.value(in: updatedMetrics), value.isFinite {
+                    metricHistory.append(
+                        LiveBrainMetricSample(
+                            elapsedSeconds: elapsedSeconds,
+                            measurement: measurement,
+                            value: value
+                        )
+                    )
+                }
+            }
+            if metricHistory.count > 1_800 {
+                metricHistory.removeFirst(metricHistory.count - 1_800)
+            }
             if firstLiveMetrics == nil {
                 firstLiveMetrics = updatedMetrics
             }
@@ -148,7 +224,7 @@ final class LiveBrainController: ObservableObject {
 
     private func mendiSnapshot(
         device: CaptureDevice
-    ) -> (nirs: [String: [Double]], eeg: [String: [Double]]?, duration: TimeInterval)? {
+    ) -> (nirs: [String: [Double]]?, eeg: [String: [Double]]?, duration: TimeInterval)? {
         let mendi = MendiManager.shared
         let headers = [
             "uncorrected_660_left", "uncorrected_805_left", "uncorrected_660_right",
@@ -159,20 +235,25 @@ final class LiveBrainController: ObservableObject {
             "hbo_left", "hbr_left", "hbo_right", "hbr_right", "hbo_short", "hbr_short",
             "event_marker",
         ]
-        let sourceColumns = mendi.rawUncorrected + mendi.ambient + Array(mendi.data.prefix(13))
-        guard sourceColumns.count == headers.count,
-              let totalCount = sourceColumns.map(\.count).min(),
-              totalCount >= Int(8 * 31.2)
-        else { return nil }
-
-        let sampleRate = 31.2
-        let windowCount = Int(windowDuration * sampleRate)
-        let startIndex = max(0, totalCount - windowCount)
-        let count = totalCount - startIndex
-        var nirsColumns = Dictionary(uniqueKeysWithValues: zip(headers, sourceColumns).map {
-            ($0.0, Array($0.1[startIndex..<totalCount]))
-        })
-        nirsColumns["time"] = (0..<count).map { Double($0) / sampleRate }
+        var nirsColumns: [String: [Double]]?
+        var duration: TimeInterval = 0
+        if device.includesFNIRS {
+            let sourceColumns = mendi.rawUncorrected + mendi.ambient + Array(mendi.data.prefix(13))
+            guard sourceColumns.count == headers.count,
+                  let totalCount = sourceColumns.map(\.count).min(),
+                  totalCount >= Int(8 * 31.2)
+            else { return nil }
+            let sampleRate = 31.2
+            let windowCount = Int(windowDuration * sampleRate)
+            let startIndex = max(0, totalCount - windowCount)
+            let count = totalCount - startIndex
+            var columns = Dictionary(uniqueKeysWithValues: zip(headers, sourceColumns).map {
+                ($0.0, Array($0.1[startIndex..<totalCount]))
+            })
+            columns["time"] = (0..<count).map { Double($0) / sampleRate }
+            nirsColumns = columns
+            duration = Double(count) / sampleRate
+        }
 
         var eegColumns: [String: [Double]]?
         if device.includesEEG {
@@ -183,28 +264,32 @@ final class LiveBrainController: ObservableObject {
                     "value": Array(eegValues.suffix(eegCount)),
                     "time": (0..<eegCount).map { Double($0) / 250.12 },
                 ]
+                duration = max(duration, Double(eegCount) / 250.12)
             }
         }
-        return (nirsColumns, eegColumns, Double(count) / sampleRate)
+        return (nirsColumns, eegColumns, duration)
     }
 
     private func museSnapshot() throws -> (
-        nirs: [String: [Double]],
+        nirs: [String: [Double]]?,
         eeg: [String: [Double]]?,
         duration: TimeInterval
     )? {
         guard let directory = museRecordingDirectory else { return nil }
-        let opticsURL = directory.appendingPathComponent("optics.csv")
-        guard FileManager.default.fileExists(atPath: opticsURL.path) else { return nil }
-        let nirsColumns = try Self.readRecentCSVColumns(
-            at: opticsURL,
-            windowDuration: windowDuration
-        )
-        guard let times = nirsColumns["time"],
-              let firstTime = times.first,
-              let lastTime = times.last,
-              lastTime - firstTime >= 8
-        else { return nil }
+        var nirsColumns: [String: [Double]]?
+        var duration: TimeInterval = 0
+        if device?.includesFNIRS == true {
+            let opticsURL = directory.appendingPathComponent("optics.csv")
+            guard FileManager.default.fileExists(atPath: opticsURL.path) else { return nil }
+            let columns = try Self.readRecentCSVColumns(at: opticsURL, windowDuration: windowDuration)
+            guard let times = columns["time"],
+                  let firstTime = times.first,
+                  let lastTime = times.last,
+                  lastTime - firstTime >= 8
+            else { return nil }
+            duration = lastTime - firstTime
+            nirsColumns = columns
+        }
 
         let eegURL = directory.appendingPathComponent("eeg.csv")
         let eegColumns: [String: [Double]]?
@@ -212,10 +297,13 @@ final class LiveBrainController: ObservableObject {
             let parsed = try Self.readRecentCSVColumns(at: eegURL, windowDuration: windowDuration)
             let sampleCount = parsed.values.map(\.count).min() ?? 0
             eegColumns = sampleCount >= 256 ? parsed : nil
+            if let eegTimes = parsed["time"], let first = eegTimes.first, let last = eegTimes.last {
+                duration = max(duration, last - first)
+            }
         } else {
             eegColumns = nil
         }
-        return (nirsColumns, eegColumns, lastTime - firstTime)
+        return (nirsColumns, eegColumns, duration)
     }
 
     private static func readRecentCSVColumns(
@@ -286,9 +374,12 @@ struct LiveBrainView: View {
     let participantSessionID: UUID?
     let sessionDay: Date?
     let device: CaptureDevice
+    let returnWelcome: () -> Void
+    let runAnotherScan: () -> Void
 
     @Query(sort: \RecordingSession.startedAt) private var allSessions: [RecordingSession]
     @StateObject private var controller = LiveBrainController()
+    @State private var selectedMeasurement: LiveBrainMeasurement?
 
     private var intakeMetrics: SessionSummaryMetrics? {
         allSessions.first {
@@ -320,7 +411,8 @@ struct LiveBrainView: View {
                     ColorfulBrainIllustration(
                         metrics: SummaryBrainMetrics(
                             controller.metrics,
-                            intake: intakeMetrics ?? controller.firstLiveMetrics
+                            intake: intakeMetrics ?? controller.firstLiveMetrics,
+                            emphasizeLiveChanges: true
                         )
                     )
                         .frame(maxWidth: 520)
@@ -347,12 +439,18 @@ struct LiveBrainView: View {
                             .foregroundStyle(AppPalette.cyan)
                     }
 
+                    if controller.isRunning && controller.metrics == nil {
+                        Text("Values will be shown after we collect a few seconds of data.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .transition(.opacity)
+                    }
+
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                        liveMetric("Heart rate", value: controller.metrics?.heartRateBPM, suffix: "bpm", color: AppPalette.cyan)
-                        liveMetric("Tissue oxygen", value: controller.metrics?.tissueOxygenSaturationPercent, suffix: "%", color: .blue)
-                        liveMetric("Cerebral blood flow", value: controller.metrics?.cerebralBloodFlowAU, suffix: "a.u.", color: AppPalette.green)
-                        liveMetric("Alpha / delta power", value: controller.metrics?.alphaToDeltaRatio, suffix: "ratio", color: .purple)
-                        liveMetric("Beta / delta power", value: controller.metrics?.betaToDeltaRatio, suffix: "ratio", color: .yellow)
+                        ForEach(LiveBrainMeasurement.allCases) { measurement in
+                            liveMetric(measurement)
+                        }
                     }
 
                     Text(controller.statusMessage)
@@ -366,6 +464,11 @@ struct LiveBrainView: View {
                             .foregroundStyle(AppPalette.warning)
                             .multilineTextAlignment(.center)
                     }
+
+                    PostScanNavigationActions(
+                        runAnotherScan: runAnotherScan,
+                        returnWelcome: returnWelcome
+                    )
                 }
                 .padding(20)
                 .frame(maxWidth: 720)
@@ -374,6 +477,16 @@ struct LiveBrainView: View {
         }
         .navigationTitle("Live Brain View")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $selectedMeasurement) { measurement in
+            LiveBrainMetricTimeCourseView(
+                measurement: measurement,
+                samples: controller.metricHistory,
+                isRunning: controller.isRunning,
+                close: { selectedMeasurement = nil }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
         .onDisappear { controller.stop() }
     }
 
@@ -391,17 +504,164 @@ struct LiveBrainView: View {
         }
     }
 
-    private func liveMetric(_ title: String, value: Double?, suffix: String, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Text(value.flatMap { $0.isFinite ? String(format: "%.1f %@", $0, suffix) : nil } ?? "—")
-                .font(.title3.bold().monospacedDigit())
-                .foregroundStyle(color)
+    private func liveMetric(_ measurement: LiveBrainMeasurement) -> some View {
+        Button {
+            selectedMeasurement = measurement
+        } label: {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Text(measurement.title)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 2)
+                    Image(systemName: "chart.xyaxis.line")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Text(controller.metrics.flatMap(measurement.value(in:))
+                    .flatMap {
+                        $0.isFinite
+                            ? String(format: "%.*f %@", measurement.decimalPlaces, $0, measurement.suffix)
+                            : nil
+                    } ?? "—")
+                    .font(.title3.bold().monospacedDigit())
+                    .foregroundStyle(measurement.color)
+            }
+            .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
+            .padding(12)
+            .background(AppPalette.card, in: RoundedRectangle(cornerRadius: 14))
         }
-        .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
-        .padding(12)
-        .background(AppPalette.card, in: RoundedRectangle(cornerRadius: 14))
+        .buttonStyle(.plain)
+        .accessibilityLabel("Show live time course for \(measurement.title)")
+    }
+}
+
+private struct LiveBrainMetricTimeCourseView: View {
+    let measurement: LiveBrainMeasurement
+    let samples: [LiveBrainMetricSample]
+    let isRunning: Bool
+    let close: () -> Void
+
+    private var values: [Double] {
+        samples.filter { $0.measurement == measurement }.map(\.value)
+    }
+
+    private var currentValue: Double? { values.last }
+
+    var body: some View {
+        ZStack {
+            AppPalette.background.ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(measurement.title)
+                            .font(.title2.bold())
+                        Text(isRunning ? "Live · updates once per second" : "Monitoring paused")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(action: close) {
+                        Image(systemName: "xmark")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                            .frame(width: 40, height: 40)
+                            .background(AppPalette.card, in: Circle())
+                    }
+                    .accessibilityLabel("Close time-course chart")
+                }
+
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text(currentValue.map { String(format: "%.2f", $0) } ?? "—")
+                        .font(.system(size: 36, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(measurement.color)
+                    Text(measurement.suffix)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+
+                LiveMetricChart(
+                    values: values,
+                    color: measurement.color
+                )
+                .frame(minHeight: 180)
+                .accessibilityLabel("Live time-course graph for \(measurement.title)")
+
+                Text("\(values.count) measurements · \(values.count) seconds sampled")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+            .padding(22)
+        }
+    }
+}
+
+private struct LiveMetricChart: View {
+    let values: [Double]
+    let color: Color
+
+    private var bounds: (minimum: Double, maximum: Double) {
+        guard let low = values.min(), let high = values.max() else { return (0, 1) }
+        let padding = max((high - low) * 0.18, abs((high + low) / 2) * 0.003, 0.001)
+        return (low - padding, high + padding)
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let plot = CGRect(
+                x: 58,
+                y: 16,
+                width: max(1, geometry.size.width - 72),
+                height: max(1, geometry.size.height - 48)
+            )
+            let range = max(bounds.maximum - bounds.minimum, 1e-9)
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 14)
+                    .fill(AppPalette.card.opacity(0.75))
+                ForEach(0..<4, id: \.self) { index in
+                    let y = plot.minY + CGFloat(index) * plot.height / 3
+                    Path { path in
+                        path.move(to: CGPoint(x: plot.minX, y: y))
+                        path.addLine(to: CGPoint(x: plot.maxX, y: y))
+                    }
+                    .stroke(.white.opacity(0.1), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                    Text(String(format: "%.2f", bounds.maximum - Double(index) * range / 3))
+                        .font(.system(size: 9, design: .rounded).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .position(x: 29, y: y)
+                }
+                if values.count > 1 {
+                    Path { path in
+                        for index in values.indices {
+                            let x = plot.minX + CGFloat(index) / CGFloat(values.count - 1) * plot.width
+                            let normalized = (values[index] - bounds.minimum) / range
+                            let y = plot.maxY - CGFloat(normalized) * plot.height
+                            let point = CGPoint(x: x, y: y)
+                            if index == values.startIndex {
+                                path.move(to: point)
+                            } else {
+                                path.addLine(to: point)
+                            }
+                        }
+                    }
+                    .stroke(color, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                } else if let value = values.first {
+                    let normalized = (value - bounds.minimum) / range
+                    Circle()
+                        .fill(color)
+                        .frame(width: 8, height: 8)
+                        .position(x: plot.midX, y: plot.maxY - CGFloat(normalized) * plot.height)
+                }
+                Text("Earlier")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.secondary)
+                    .position(x: plot.minX + 20, y: plot.maxY + 20)
+                Text("Now")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.secondary)
+                    .position(x: plot.maxX - 18, y: plot.maxY + 20)
+            }
+        }
     }
 }

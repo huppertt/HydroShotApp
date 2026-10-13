@@ -110,7 +110,7 @@ func decode_eeg(_ data: Data) -> [String: [Double]]{
     guard bytes.count >= 92 else {
         return local_data
     }
-    
+
     var eeg = [Double]()
     var sampleCounters = [Double]()
 
@@ -145,6 +145,37 @@ func decode_eeg(_ data: Data) -> [String: [Double]]{
     
         
     return local_data
-    
+}
+
+struct EEGSampleCounterTracker {
+    private(set) var missingSamples = 0
+    private(set) var duplicateSamples = 0
+    private(set) var counterResets = 0
+    private var previousCounter: UInt16?
+
+    mutating func reset() {
+        missingSamples = 0
+        duplicateSamples = 0
+        counterResets = 0
+        previousCounter = nil
+    }
+
+    mutating func append(_ counters: [UInt16]) {
+        for counter in counters {
+            if let previousCounter {
+                let distance = counter &- previousCounter
+                if distance == 0 {
+                    duplicateSamples += 1
+                } else if distance == 1 {
+                    // The counter advanced as expected, including its UInt16 wrap.
+                } else if distance < 0x8000 {
+                    missingSamples += Int(distance - 1)
+                } else {
+                    counterResets += 1
+                }
+            }
+            previousCounter = counter
+        }
+    }
 }
     

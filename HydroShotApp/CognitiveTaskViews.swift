@@ -123,9 +123,9 @@ final class MemoryGameController: ObservableObject {
     static let studyDuration: TimeInterval = 3
     static let delayDuration: TimeInterval = 5
     static let recallDuration: TimeInterval = 22
-    static let stimulusDuration: TimeInterval = 0.5
-    static let interStimulusInterval: TimeInterval = 0.5
-    static let trialsPerBlock = 22
+    static let stimulusDuration: TimeInterval = 0.75
+    static let interStimulusInterval: TimeInterval = 0.75
+    static let trialsPerBlock = 14
 
     @Published private(set) var phase: GoNoGoPhase = .instructions
     @Published private(set) var stage: MemoryStage = .rest
@@ -1065,8 +1065,8 @@ final class GoNoGoGameController: ObservableObject {
     static let totalBlocks = 4
     static let restDuration: TimeInterval = 20
     static let blockDuration: TimeInterval = 30
-    static let stimulusDuration: TimeInterval = 0.5
-    static let interStimulusInterval: TimeInterval = 0.5
+    static let stimulusDuration: TimeInterval = 0.75
+    static let interStimulusInterval: TimeInterval = 0.75
 
     @Published private(set) var phase: GoNoGoPhase = .instructions
     @Published private(set) var blockNumber = 0
@@ -1422,7 +1422,7 @@ struct CognitiveTaskSelectionScreen: View {
                         Text("Choose a task")
                             .font(.largeTitle.bold())
                         Text(isDebugMode
-                             ? "Hardware-free debug run"
+                             ? "\(profileName) · cognitive tasks without a device"
                              : "\(profileName) · \(device?.title ?? "Device unavailable")")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
@@ -1433,7 +1433,7 @@ struct CognitiveTaskSelectionScreen: View {
                     }
 
                     Text(isDebugMode
-                         ? "Choose a game to test the task flow without connecting a device."
+                         ? "Choose a cognitive game. The results will be saved under this profile."
                          : "Choose a cognitive game to play while brain activity is recorded.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -1449,7 +1449,7 @@ struct CognitiveTaskSelectionScreen: View {
                     }
 
                     Text(isDebugMode
-                         ? "Debug runs save task timing and performance only; no brain signals are recorded."
+                         ? "Task timing, accuracy, and reaction times are saved to this profile. No device data is collected."
                          : "Task events and performance are saved with the device recording.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -1514,7 +1514,7 @@ struct GoNoGoDifficultySelectionScreen: View {
                     Text("Choose your level")
                         .font(.largeTitle.bold())
                     Text(isDebugMode
-                         ? "Hardware-free debug run"
+                         ? "\(profileName) · cognitive tasks without a device"
                          : "\(profileName) · \(device?.title ?? "Device unavailable")")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -1523,7 +1523,7 @@ struct GoNoGoDifficultySelectionScreen: View {
                         DeviceBatteryStatusView(device: device)
                     }
 
-                    Text("Both levels use the same game duration and trial timing. Each block includes about 50% Go trials.")
+                    Text("Choose the version that feels right for you. In both versions, respond to the lights according to the instructions.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
 
@@ -1591,6 +1591,8 @@ struct GoNoGoTaskScreen: View {
     let qualityWarning: String
     let isDebugMode: Bool
     let difficulty: GoNoGoDifficulty
+    var runAnotherScan: () -> Void = {}
+    var returnWelcome: () -> Void = {}
 
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \RecordingSession.startedAt) private var allSessions: [RecordingSession]
@@ -1629,7 +1631,7 @@ struct GoNoGoTaskScreen: View {
             .frame(maxWidth: 720)
             .frame(maxWidth: .infinity)
         }
-        .navigationTitle(isDebugMode ? "Go-No-Go Debug" : "Go-No-Go")
+        .navigationTitle("Go-No-Go")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: game.phase) { _, phase in
             if phase == .complete, let performance = game.performance {
@@ -1664,7 +1666,7 @@ struct GoNoGoTaskScreen: View {
                     .font(.headline)
                     .foregroundStyle(AppPalette.cyan)
                 Text(isDebugMode
-                     ? "Hardware-free debug run"
+                     ? "\(profileName) · cognitive tasks without a device"
                      : "\(profileName) · \(device?.title ?? "Device")")
                     .font(.subheadline)
                     .foregroundStyle(AppPalette.cyan)
@@ -1693,7 +1695,7 @@ struct GoNoGoTaskScreen: View {
 
                 if !isDebugMode, let device {
                     DeviceBatteryStatusView(device: device)
-                    Text("NIRS\(device.includesEEG ? " and EEG" : "") recording will run for the game and be saved with trial timing, responses, reaction times, and accuracy.")
+                    Text("\(device.subtitle) recording will be saved with your responses and results.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if !qualityPassed, !qualityWarning.isEmpty {
@@ -1702,7 +1704,7 @@ struct GoNoGoTaskScreen: View {
                             .foregroundStyle(AppPalette.warning)
                     }
                 } else {
-                    Text("Debug mode records game events and performance only. No device data will be collected.")
+                    Text("Task timing, accuracy, and reaction times will be saved to this profile. No device data will be collected.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -1840,11 +1842,11 @@ struct GoNoGoTaskScreen: View {
                 Text("Go-No-Go complete")
                     .font(.largeTitle.bold())
                 if isDebugMode {
-                    Text("Debug run · no brain signals recorded")
+                    Text("Cognitive task completed without a device")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 } else {
-                    Text("NIRS\(device?.includesEEG == true ? " and EEG" : "") data and task events have been saved.")
+                    Text("\(device?.subtitle ?? "Cognitive task") data and task events have been saved.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -1881,8 +1883,15 @@ struct GoNoGoTaskScreen: View {
                     sessionTrend(for: performance)
                 }
 
+                TaskGLMSummaryView(
+                    analysis: recording.taskGLMAnalysis,
+                    errorMessage: recording.taskGLMAnalysisError,
+                    device: device,
+                    isDeviceFree: isDebugMode
+                )
+
                 if let debugExportPath {
-                    Text("Debug event JSON saved to \(debugExportPath)")
+                    Text("Results saved for \(debugExportPath).")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
@@ -1893,6 +1902,10 @@ struct GoNoGoTaskScreen: View {
                         .foregroundStyle(AppPalette.warning)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                PostScanNavigationActions(
+                    runAnotherScan: isDebugMode ? nil : runAnotherScan,
+                    returnWelcome: returnWelcome
+                )
             }
             .padding(22)
         }
@@ -1989,7 +2002,23 @@ struct GoNoGoTaskScreen: View {
         didPersistResults = true
         if isDebugMode {
             do {
-                debugExportPath = try saveDebugExport(performance).path
+                guard let profileID, let participantSessionID else {
+                    throw NSError(
+                        domain: "BrainWaveCognitiveTasks",
+                        code: 2,
+                        userInfo: [NSLocalizedDescriptionKey: "Select a profile before saving cognitive task results."]
+                    )
+                }
+                try saveCognitiveOnlySession(
+                    performance: performance,
+                    taskKind: .goNoGo,
+                    profileID: profileID,
+                    participantSessionID: participantSessionID,
+                    startedAt: performance.startedAt,
+                    durationSeconds: performance.durationSeconds,
+                    modelContext: modelContext
+                )
+                debugExportPath = profileName
             } catch {
                 persistenceError = "The debug task results could not be saved: \(error.localizedDescription)"
             }
@@ -2035,7 +2064,7 @@ struct NBackLevelSelectionScreen: View {
                     Text("Choose your N-back level")
                         .font(.largeTitle.bold())
                     Text(isDebugMode
-                         ? "Hardware-free debug run"
+                         ? "\(profileName) · cognitive tasks without a device"
                          : "\(profileName) · \(device?.title ?? "Device unavailable")")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -2102,6 +2131,8 @@ struct NBackTaskScreen: View {
     let qualityWarning: String
     let isDebugMode: Bool
     let level: NBackLevel
+    var runAnotherScan: () -> Void = {}
+    var returnWelcome: () -> Void = {}
 
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \RecordingSession.startedAt) private var allSessions: [RecordingSession]
@@ -2170,8 +2201,8 @@ struct NBackTaskScreen: View {
                     .font(.headline)
                     .foregroundStyle(AppPalette.cyan)
                 Text(level == .one
-                     ? "A series of letters will appear one at a time. Tap the letter when it is the same as the letter immediately before it. Do not tap when it is different."
-                     : "A series of letters will appear one at a time. Tap the letter when it is the same as the letter shown two positions before it. Do not tap when it is different.")
+                     ? "Watch the letters. Tap when the current letter matches the one you just saw. Do not tap when it is different."
+                     : "Watch the letters. Tap when the current letter matches the one shown before the last letter. Do not tap when it is different.")
                     .font(.body)
                     .fixedSize(horizontal: false, vertical: true)
                 VStack(alignment: .leading, spacing: 7) {
@@ -2182,9 +2213,6 @@ struct NBackTaskScreen: View {
                          : "A – B – A (tap) – C – D – A – D (tap) – A (tap)")
                         .font(.subheadline.monospaced())
                         .foregroundStyle(AppPalette.cyan)
-                    Text("Each letter appears for 500 ms, followed by a 250 ms gap. About 25% of letters are targets.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -2192,7 +2220,7 @@ struct NBackTaskScreen: View {
 
                 if !isDebugMode, let device {
                     DeviceBatteryStatusView(device: device)
-                    Text("Brain-signal recording and N-back trial timing, responses, reaction times, and accuracy will be saved together.")
+                    Text("Brain-signal recording will be saved with your responses and results.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if !qualityPassed && !qualityWarning.isEmpty {
@@ -2201,7 +2229,7 @@ struct NBackTaskScreen: View {
                             .foregroundStyle(AppPalette.warning)
                     }
                 } else {
-                    Text("Debug mode saves task events and performance only; no brain signals are collected.")
+                    Text("Task timing, accuracy, and reaction times are saved to this profile. No device data is collected.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -2308,8 +2336,8 @@ struct NBackTaskScreen: View {
                     .font(.headline)
                     .foregroundStyle(AppPalette.cyan)
                 Text(isDebugMode
-                     ? "Debug run · no brain signals recorded"
-                     : "NIRS/EEG data and N-back trial events have been saved.")
+                     ? "Cognitive task completed without a device"
+                     : "\(device?.subtitle ?? "Device") data and N-back trial events have been saved.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
 
@@ -2336,8 +2364,14 @@ struct NBackTaskScreen: View {
                     .background(AppPalette.card, in: RoundedRectangle(cornerRadius: 16))
                     sessionTrend(for: performance)
                 }
+                TaskGLMSummaryView(
+                    analysis: recording.taskGLMAnalysis,
+                    errorMessage: recording.taskGLMAnalysisError,
+                    device: device,
+                    isDeviceFree: isDebugMode
+                )
                 if let debugExportPath {
-                    Text("Debug event JSON saved to \(debugExportPath)")
+                    Text("Results saved for \(debugExportPath).")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
@@ -2348,6 +2382,10 @@ struct NBackTaskScreen: View {
                         .foregroundStyle(AppPalette.warning)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                PostScanNavigationActions(
+                    runAnotherScan: isDebugMode ? nil : runAnotherScan,
+                    returnWelcome: returnWelcome
+                )
             }
             .padding(22)
         }
@@ -2430,22 +2468,23 @@ struct NBackTaskScreen: View {
         didPersistResults = true
         if isDebugMode {
             do {
-                let documents = try FileManager.default.url(
-                    for: .documentDirectory,
-                    in: .userDomainMask,
-                    appropriateFor: nil,
-                    create: true
+                guard let profileID, let participantSessionID else {
+                    throw NSError(
+                        domain: "BrainWaveCognitiveTasks",
+                        code: 2,
+                        userInfo: [NSLocalizedDescriptionKey: "Select a profile before saving cognitive task results."]
+                    )
+                }
+                try saveCognitiveOnlySession(
+                    performance: performance,
+                    taskKind: .nBack,
+                    profileID: profileID,
+                    participantSessionID: participantSessionID,
+                    startedAt: performance.startedAt,
+                    durationSeconds: performance.durationSeconds,
+                    modelContext: modelContext
                 )
-                let directory = documents.appendingPathComponent("HydroShotDebugTasks", isDirectory: true)
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                let url = directory.appendingPathComponent("n-back-\(UUID().uuidString).json")
-                let encoder = JSONEncoder()
-                encoder.dateEncodingStrategy = .iso8601
-                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-                try encoder.encode(
-                    NBackDebugExport(formatVersion: 1, debugRun: true, taskPerformance: performance)
-                ).write(to: url, options: .atomic)
-                debugExportPath = url.path
+                debugExportPath = profileName
             } catch {
                 persistenceError = "The debug N-back results could not be saved: \(error.localizedDescription)"
             }
@@ -2470,7 +2509,7 @@ struct MemoryLevelSelectionScreen: View {
                     Text("Choose your Memory level")
                         .font(.largeTitle.bold())
                     Text(isDebugMode
-                         ? "Hardware-free debug run"
+                         ? "\(profileName) · cognitive tasks without a device"
                          : "\(profileName) · \(device?.title ?? "Device unavailable")")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -2537,6 +2576,8 @@ struct MemoryTaskScreen: View {
     let qualityWarning: String
     let isDebugMode: Bool
     let level: MemoryLevel
+    var runAnotherScan: () -> Void = {}
+    var returnWelcome: () -> Void = {}
 
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \RecordingSession.startedAt) private var allSessions: [RecordingSession]
@@ -2605,19 +2646,14 @@ struct MemoryTaskScreen: View {
                     .font(.headline)
                     .foregroundStyle(AppPalette.cyan)
                 Text(level == .easy
-                     ? "You will see five unique letters and numbers in a box for three seconds. After the box is empty for five seconds, single objects will appear. Tap an object if it was in the original set. Do not tap otherwise."
-                     : "You will see five unique colored shapes in a box for three seconds. After the box is empty for five seconds, single objects will appear. Tap only if BOTH the shape and its color were in the original set.")
+                     ? "Study the letters and numbers in the box. When individual items appear, tap an item if you remember seeing it. Do not tap if it was not in the set."
+                     : "Study the colored shapes in the box. When individual shapes appear, tap only if both the shape and its color were in the set.")
                     .font(.body)
                     .fixedSize(horizontal: false, vertical: true)
-                Label("Each study set is followed by 22 seconds of test objects. Each test object is shown for 500 ms with a 500 ms gap.", systemImage: "timer")
-                    .font(.subheadline)
-                    .padding()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(AppPalette.card, in: RoundedRectangle(cornerRadius: 16))
 
                 if !isDebugMode, let device {
                     DeviceBatteryStatusView(device: device)
-                    Text("Brain-signal recording and Memory trial timing, responses, reaction times, and accuracy will be saved together.")
+                    Text("Brain-signal recording will be saved with your responses and results.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if !qualityPassed && !qualityWarning.isEmpty {
@@ -2626,7 +2662,7 @@ struct MemoryTaskScreen: View {
                             .foregroundStyle(AppPalette.warning)
                     }
                 } else {
-                    Text("Debug mode saves task events and performance only; no brain signals are collected.")
+                    Text("Task timing, accuracy, and reaction times are saved to this profile. No device data is collected.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -2788,8 +2824,8 @@ struct MemoryTaskScreen: View {
                     .font(.headline)
                     .foregroundStyle(AppPalette.cyan)
                 Text(isDebugMode
-                     ? "Debug run · no brain signals recorded"
-                     : "NIRS/EEG data and Memory task events have been saved.")
+                     ? "Cognitive task completed without a device"
+                     : "\(device?.subtitle ?? "Device") data and Memory task events have been saved.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
 
@@ -2813,8 +2849,14 @@ struct MemoryTaskScreen: View {
                     .background(AppPalette.card, in: RoundedRectangle(cornerRadius: 16))
                     sessionTrend(for: performance)
                 }
+                TaskGLMSummaryView(
+                    analysis: recording.taskGLMAnalysis,
+                    errorMessage: recording.taskGLMAnalysisError,
+                    device: device,
+                    isDeviceFree: isDebugMode
+                )
                 if let debugExportPath {
-                    Text("Debug event JSON saved to \(debugExportPath)")
+                    Text("Results saved for \(debugExportPath).")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
@@ -2825,6 +2867,10 @@ struct MemoryTaskScreen: View {
                         .foregroundStyle(AppPalette.warning)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                PostScanNavigationActions(
+                    runAnotherScan: isDebugMode ? nil : runAnotherScan,
+                    returnWelcome: returnWelcome
+                )
             }
             .padding(22)
         }
@@ -2907,22 +2953,23 @@ struct MemoryTaskScreen: View {
         didPersistResults = true
         if isDebugMode {
             do {
-                let documents = try FileManager.default.url(
-                    for: .documentDirectory,
-                    in: .userDomainMask,
-                    appropriateFor: nil,
-                    create: true
+                guard let profileID, let participantSessionID else {
+                    throw NSError(
+                        domain: "BrainWaveCognitiveTasks",
+                        code: 2,
+                        userInfo: [NSLocalizedDescriptionKey: "Select a profile before saving cognitive task results."]
+                    )
+                }
+                try saveCognitiveOnlySession(
+                    performance: performance,
+                    taskKind: .memory,
+                    profileID: profileID,
+                    participantSessionID: participantSessionID,
+                    startedAt: performance.startedAt,
+                    durationSeconds: performance.durationSeconds,
+                    modelContext: modelContext
                 )
-                let directory = documents.appendingPathComponent("HydroShotDebugTasks", isDirectory: true)
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                let url = directory.appendingPathComponent("memory-\(UUID().uuidString).json")
-                let encoder = JSONEncoder()
-                encoder.dateEncodingStrategy = .iso8601
-                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-                try encoder.encode(
-                    MemoryDebugExport(formatVersion: 1, debugRun: true, taskPerformance: performance)
-                ).write(to: url, options: .atomic)
-                debugExportPath = url.path
+                debugExportPath = profileName
             } catch {
                 persistenceError = "The debug Memory results could not be saved: \(error.localizedDescription)"
             }
@@ -3110,14 +3157,14 @@ struct TrailMakingLevelSelectionScreen: View {
                     Text("Choose your Trails level")
                         .font(.largeTitle.bold())
                     Text(isDebugMode
-                         ? "Hardware-free debug run"
+                         ? "\(profileName) · cognitive tasks without a device"
                          : "\(profileName) · \(device?.title ?? "Device unavailable")")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     if !isDebugMode, let device {
                         DeviceBatteryStatusView(device: device)
                     }
-                    Text("Connect ten randomly placed dots in order. Each block contains two puzzles, with up to 15 seconds for each.")
+                    Text("Tap the dots in the order shown for each level.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
 
@@ -3135,8 +3182,8 @@ struct TrailMakingLevelSelectionScreen: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 Text(level == .easy
-                                     ? "Trails A: connect numbers 1 through 10 in order."
-                                     : "Trails B: connect numbers and letters in alternating order, starting from the red “Start here” dot.")
+                                     ? "Tap the numbered dots from 1 to 10 in order."
+                                     : "Tap the numbers and letters in alternating order.")
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
                                     .multilineTextAlignment(.leading)
@@ -3177,6 +3224,8 @@ struct TrailMakingTaskScreen: View {
     let qualityWarning: String
     let isDebugMode: Bool
     let level: TrailMakingLevel
+    var runAnotherScan: () -> Void = {}
+    var returnWelcome: () -> Void = {}
 
     @Environment(\.modelContext) private var modelContext
     @StateObject private var game = TrailMakingGameController()
@@ -3221,7 +3270,7 @@ struct TrailMakingTaskScreen: View {
     private var instructions: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                TrailMakingArtwork()
+                TrailMakingArtwork(level: level)
                     .frame(height: 190)
                     .clipShape(RoundedRectangle(cornerRadius: 20))
                     .accessibilityLabel("Trails connect-the-dots task illustration")
@@ -3231,19 +3280,14 @@ struct TrailMakingTaskScreen: View {
                     .font(.headline)
                     .foregroundStyle(AppPalette.cyan)
                 Text(level == .easy
-                     ? "Connect the ten numbered dots in order from 1 to 10. The first dot is red and marked “Start here.” Tap each dot in order, or trace from dot to dot with your finger."
-                     : "Connect the ten dots by alternating numbers and letters in order (1, A, 2, B, 3, C, 4, D, 5, E). The starting dot is randomized, shown in red, and marked “Start here”; continue in order from that point, wrapping around if needed.")
+                     ? "Tap the numbered dots in order, from 1 to 10."
+                     : "Tap the dots in order, alternating between numbers and letters. Follow the order shown, wrapping around to the beginning when needed.")
                     .font(.body)
                     .fixedSize(horizontal: false, vertical: true)
-                Label("There are four blocks with two puzzles per block. You have up to 15 seconds per puzzle. Each block is followed by a 20-second rest, including the final block.", systemImage: "timer")
-                    .font(.subheadline)
-                    .padding()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(AppPalette.card, in: RoundedRectangle(cornerRadius: 16))
 
                 if !isDebugMode, let device {
                     DeviceBatteryStatusView(device: device)
-                    Text("Brain-signal recording and Trails puzzle timing, completion time, and incorrect responses will be saved together.")
+                    Text("Brain-signal recording will be saved with your responses and results.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if !qualityPassed && !qualityWarning.isEmpty {
@@ -3252,7 +3296,7 @@ struct TrailMakingTaskScreen: View {
                             .foregroundStyle(AppPalette.warning)
                     }
                 } else {
-                    Text("Debug mode saves task events and performance only; no brain signals are collected.")
+                    Text("Task timing, accuracy, and reaction times are saved to this profile. No device data is collected.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -3391,8 +3435,8 @@ struct TrailMakingTaskScreen: View {
                     .font(.headline)
                     .foregroundStyle(AppPalette.cyan)
                 Text(isDebugMode
-                     ? "Debug run · no brain signals recorded"
-                     : "NIRS/EEG data and Trails task events have been saved.")
+                     ? "Cognitive task completed without a device"
+                     : "\(device?.subtitle ?? "Device") data and Trails task events have been saved.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
 
@@ -3419,17 +3463,29 @@ struct TrailMakingTaskScreen: View {
                     .background(AppPalette.card, in: RoundedRectangle(cornerRadius: 18))
                 }
 
-                if let persistenceError {
-                    Label(persistenceError, systemImage: "exclamationmark.triangle.fill")
+                TaskGLMSummaryView(
+                    analysis: recording.taskGLMAnalysis,
+                    errorMessage: recording.taskGLMAnalysisError,
+                    device: device,
+                    isDeviceFree: isDebugMode
+                )
+
+                if let error = recording.errorMessage ?? persistenceError {
+                    Label("Results are visible, but saving failed: \(error)", systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
                         .foregroundStyle(AppPalette.warning)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if let debugExportPath {
-                    Text("Debug export: \(debugExportPath)")
+                    Text("Results saved for \(debugExportPath).")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
                 }
+                PostScanNavigationActions(
+                    runAnotherScan: isDebugMode ? nil : runAnotherScan,
+                    returnWelcome: returnWelcome
+                )
             }
             .padding(22)
         }
@@ -3464,22 +3520,23 @@ struct TrailMakingTaskScreen: View {
         didPersistResults = true
         if isDebugMode {
             do {
-                let documents = try FileManager.default.url(
-                    for: .documentDirectory,
-                    in: .userDomainMask,
-                    appropriateFor: nil,
-                    create: true
+                guard let profileID, let participantSessionID else {
+                    throw NSError(
+                        domain: "BrainWaveCognitiveTasks",
+                        code: 2,
+                        userInfo: [NSLocalizedDescriptionKey: "Select a profile before saving cognitive task results."]
+                    )
+                }
+                try saveCognitiveOnlySession(
+                    performance: performance,
+                    taskKind: .trailMaking,
+                    profileID: profileID,
+                    participantSessionID: participantSessionID,
+                    startedAt: performance.startedAt,
+                    durationSeconds: performance.durationSeconds,
+                    modelContext: modelContext
                 )
-                let directory = documents.appendingPathComponent("HydroShotDebugTasks", isDirectory: true)
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                let url = directory.appendingPathComponent("trails-\(UUID().uuidString).json")
-                let encoder = JSONEncoder()
-                encoder.dateEncodingStrategy = .iso8601
-                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-                try encoder.encode(
-                    TrailMakingDebugExport(formatVersion: 1, debugRun: true, taskPerformance: performance)
-                ).write(to: url, options: .atomic)
-                debugExportPath = url.path
+                debugExportPath = profileName
             } catch {
                 persistenceError = "The debug Trails results could not be saved: \(error.localizedDescription)"
             }
@@ -3518,13 +3575,30 @@ struct TrailMakingTaskScreen: View {
 }
 
 private struct TrailMakingArtwork: View {
-    private let points: [(String, CGFloat, CGFloat)] = [
+    var level: TrailMakingLevel = .easy
+
+    private var points: [(String, CGFloat, CGFloat)] {
+        if level == .easy {
+            return [
+                ("1", 0.17, 0.25), ("2", 0.39, 0.18), ("3", 0.72, 0.25),
+                ("4", 0.84, 0.47), ("5", 0.67, 0.75), ("6", 0.42, 0.65),
+                ("7", 0.22, 0.82), ("8", 0.12, 0.54), ("9", 0.48, 0.39),
+                ("10", 0.89, 0.83)
+            ]
+        }
+        return [
         ("1", 0.17, 0.25), ("A", 0.39, 0.18), ("2", 0.72, 0.25),
         ("B", 0.84, 0.47), ("3", 0.67, 0.75), ("C", 0.42, 0.65),
         ("4", 0.22, 0.82), ("D", 0.12, 0.54), ("5", 0.48, 0.39),
         ("E", 0.89, 0.83)
-    ]
-    private let pathOrder = ["1", "A", "2", "B", "3", "C", "4", "D", "5", "E"]
+        ]
+    }
+
+    private var pathOrder: [String] {
+        level == .easy
+            ? (1...10).map { String($0) }
+            : ["1", "A", "2", "B", "3", "C", "4", "D", "5", "E"]
+    }
 
     var body: some View {
         GeometryReader { geometry in

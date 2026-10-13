@@ -21,15 +21,15 @@ private enum AppRoute: Hashable {
     case memory(UUID, UUID, CaptureDevice, Bool, String, MemoryLevel)
     case trailsLevel(UUID, UUID, CaptureDevice, Bool, String)
     case trails(UUID, UUID, CaptureDevice, Bool, String, TrailMakingLevel)
-    case debugCognitiveTasks
-    case debugGoNoGoDifficulty
-    case debugGoNoGo(GoNoGoDifficulty)
-    case debugNBackLevel
-    case debugNBack(NBackLevel)
-    case debugMemoryLevel
-    case debugMemory(MemoryLevel)
-    case debugTrailsLevel
-    case debugTrails(TrailMakingLevel)
+    case debugCognitiveTasks(UUID, UUID)
+    case debugGoNoGoDifficulty(UUID, UUID)
+    case debugGoNoGo(UUID, UUID, GoNoGoDifficulty)
+    case debugNBackLevel(UUID, UUID)
+    case debugNBack(UUID, UUID, NBackLevel)
+    case debugMemoryLevel(UUID, UUID)
+    case debugMemory(UUID, UUID, MemoryLevel)
+    case debugTrailsLevel(UUID, UUID)
+    case debugTrails(UUID, UUID, TrailMakingLevel)
     case quickSession(UUID, UUID, CaptureDevice, Bool, String)
     case summary(UUID, UUID)
     case liveBrainView(UUID, UUID?, Date?, CaptureDevice)
@@ -51,8 +51,7 @@ struct ContentView: View {
             WelcomeScreen(
                 collect: { path.append(.profiles) },
                 review: { path.append(.review) },
-                logDrink: { path.append(.drinkProfiles) },
-                debugTasks: { path.append(.debugCognitiveTasks) }
+                logDrink: { path.append(.drinkProfiles) }
             )
             .navigationDestination(for: AppRoute.self) { route in
                 switch route {
@@ -76,7 +75,8 @@ struct ContentView: View {
                 case .review:
                     FullReviewDashboardScreen(
                         openProfile: { profileID in path.append(.profile(profileID)) },
-                        selectSession: { profileID in path.append(.sessionReviewSelection(profileID)) }
+                        selectSession: { profileID in path.append(.sessionReviewSelection(profileID)) },
+                        returnWelcome: { path.removeAll() }
                     )
                 case .sessionReviewSelection(let profileID):
                     SessionReviewSelectionScreen(profileID: profileID) { sessionID in
@@ -84,9 +84,13 @@ struct ContentView: View {
                     }
                 case .devices(let profileID):
                     if let profile = profile(withID: profileID) {
-                        DeviceSelectionScreen(profile: profile) { device in
-                            path.append(.quality(profileID, device))
-                        }
+                        DeviceSelectionScreen(
+                            profile: profile,
+                            onContinue: { device in path.append(.quality(profileID, device)) },
+                            onCognitiveTasksWithoutDevice: { selectedProfile in
+                                startHardwareFreeTasks(profileID: selectedProfile.id)
+                            }
+                        )
                     } else {
                         missingProfile
                     }
@@ -210,7 +214,9 @@ struct ContentView: View {
                             qualityPassed: passed,
                             qualityWarning: warning,
                             isDebugMode: false,
-                            difficulty: difficulty
+                            difficulty: difficulty,
+                            runAnotherScan: { returnToSessionMode(profileID: profileID, sessionID: participantSessionID) },
+                            returnWelcome: { path.removeAll() }
                         )
                     } else {
                         missingProfile
@@ -240,7 +246,9 @@ struct ContentView: View {
                             qualityPassed: passed,
                             qualityWarning: warning,
                             isDebugMode: false,
-                            level: level
+                            level: level,
+                            runAnotherScan: { returnToSessionMode(profileID: profileID, sessionID: participantSessionID) },
+                            returnWelcome: { path.removeAll() }
                         )
                     } else {
                         missingProfile
@@ -270,7 +278,9 @@ struct ContentView: View {
                             qualityPassed: passed,
                             qualityWarning: warning,
                             isDebugMode: false,
-                            level: level
+                            level: level,
+                            runAnotherScan: { returnToSessionMode(profileID: profileID, sessionID: participantSessionID) },
+                            returnWelcome: { path.removeAll() }
                         )
                     } else {
                         missingProfile
@@ -300,103 +310,141 @@ struct ContentView: View {
                             qualityPassed: passed,
                             qualityWarning: warning,
                             isDebugMode: false,
-                            level: level
+                            level: level,
+                            runAnotherScan: { returnToSessionMode(profileID: profileID, sessionID: participantSessionID) },
+                            returnWelcome: { path.removeAll() }
                         )
                     } else {
                         missingProfile
                     }
-                case .debugCognitiveTasks:
+                case .debugCognitiveTasks(let profileID, let participantSessionID):
+                    if let profile = profile(withID: profileID) {
                     CognitiveTaskSelectionScreen(
-                        profileName: "Hardware-free debug",
+                        profileName: profile.name,
                         device: nil,
                         isDebugMode: true
                     ) { task in
                         if task == .goNoGo {
-                            path.append(.debugGoNoGoDifficulty)
+                            path.append(.debugGoNoGoDifficulty(profileID, participantSessionID))
                         } else if task == .nBack {
-                            path.append(.debugNBackLevel)
+                            path.append(.debugNBackLevel(profileID, participantSessionID))
                         } else if task == .memory {
-                            path.append(.debugMemoryLevel)
+                            path.append(.debugMemoryLevel(profileID, participantSessionID))
                         } else if task == .trailMaking {
-                            path.append(.debugTrailsLevel)
+                            path.append(.debugTrailsLevel(profileID, participantSessionID))
                         }
                     }
-                case .debugGoNoGoDifficulty:
+                    } else {
+                        missingProfile
+                    }
+                case .debugGoNoGoDifficulty(let profileID, let participantSessionID):
+                    if let profile = profile(withID: profileID) {
                     GoNoGoDifficultySelectionScreen(
-                        profileName: "Hardware-free debug",
+                        profileName: profile.name,
                         device: nil,
                         isDebugMode: true
                     ) { difficulty in
-                        path.append(.debugGoNoGo(difficulty))
+                        path.append(.debugGoNoGo(profileID, participantSessionID, difficulty))
                     }
-                case .debugGoNoGo(let difficulty):
+                    } else {
+                        missingProfile
+                    }
+                case .debugGoNoGo(let profileID, let participantSessionID, let difficulty):
+                    if let profile = profile(withID: profileID) {
                     GoNoGoTaskScreen(
-                        profileID: nil,
-                        participantSessionID: nil,
-                        profileName: "Hardware-free debug",
+                        profileID: profileID,
+                        participantSessionID: participantSessionID,
+                        profileName: profile.name,
                         device: nil,
                         qualityPassed: true,
                         qualityWarning: "",
                         isDebugMode: true,
                         difficulty: difficulty
                     )
-                case .debugNBackLevel:
+                    } else {
+                        missingProfile
+                    }
+                case .debugNBackLevel(let profileID, let participantSessionID):
+                    if let profile = profile(withID: profileID) {
                     NBackLevelSelectionScreen(
-                        profileName: "Hardware-free debug",
+                        profileName: profile.name,
                         device: nil,
                         isDebugMode: true
                     ) { level in
-                        path.append(.debugNBack(level))
+                        path.append(.debugNBack(profileID, participantSessionID, level))
                     }
-                case .debugNBack(let level):
+                    } else {
+                        missingProfile
+                    }
+                case .debugNBack(let profileID, let participantSessionID, let level):
+                    if let profile = profile(withID: profileID) {
                     NBackTaskScreen(
-                        profileID: nil,
-                        participantSessionID: nil,
-                        profileName: "Hardware-free debug",
+                        profileID: profileID,
+                        participantSessionID: participantSessionID,
+                        profileName: profile.name,
                         device: nil,
                         qualityPassed: true,
                         qualityWarning: "",
                         isDebugMode: true,
                         level: level
                     )
-                case .debugMemoryLevel:
+                    } else {
+                        missingProfile
+                    }
+                case .debugMemoryLevel(let profileID, let participantSessionID):
+                    if let profile = profile(withID: profileID) {
                     MemoryLevelSelectionScreen(
-                        profileName: "Hardware-free debug",
+                        profileName: profile.name,
                         device: nil,
                         isDebugMode: true
                     ) { level in
-                        path.append(.debugMemory(level))
+                        path.append(.debugMemory(profileID, participantSessionID, level))
                     }
-                case .debugMemory(let level):
+                    } else {
+                        missingProfile
+                    }
+                case .debugMemory(let profileID, let participantSessionID, let level):
+                    if let profile = profile(withID: profileID) {
                     MemoryTaskScreen(
-                        profileID: nil,
-                        participantSessionID: nil,
-                        profileName: "Hardware-free debug",
+                        profileID: profileID,
+                        participantSessionID: participantSessionID,
+                        profileName: profile.name,
                         device: nil,
                         qualityPassed: true,
                         qualityWarning: "",
                         isDebugMode: true,
                         level: level
                     )
-                case .debugTrailsLevel:
+                    } else {
+                        missingProfile
+                    }
+                case .debugTrailsLevel(let profileID, let participantSessionID):
+                    if let profile = profile(withID: profileID) {
                     TrailMakingLevelSelectionScreen(
-                        profileName: "Hardware-free debug",
+                        profileName: profile.name,
                         device: nil,
                         isDebugMode: true
                     ) { level in
-                        path.append(.debugTrails(level))
+                        path.append(.debugTrails(profileID, participantSessionID, level))
                     }
-                case .debugTrails(let level):
+                    } else {
+                        missingProfile
+                    }
+                case .debugTrails(let profileID, let participantSessionID, let level):
+                    if let profile = profile(withID: profileID) {
                     TrailMakingTaskScreen(
-                        profileID: nil,
-                        participantSessionID: nil,
-                        profileName: "Hardware-free debug",
+                        profileID: profileID,
+                        participantSessionID: participantSessionID,
+                        profileName: profile.name,
                         device: nil,
                         qualityPassed: true,
                         qualityWarning: "",
                         isDebugMode: true,
                         level: level
                     )
+                    } else {
+                        missingProfile
+                    }
                 case .cognitiveTaskDetails(let profileID, _, let device, let task, _, _):
                     if let profile = profile(withID: profileID) {
                         CognitiveTaskDetailsScreen(
@@ -449,6 +497,7 @@ struct ContentView: View {
                                     session.qualityWarning
                                 ))
                             },
+                            runAnotherScan: { returnToSessionMode(profileID: profileID) },
                             showFeature: { path.append(.placeholder($0)) },
                             returnHome: { path.removeAll() }
                         )
@@ -462,7 +511,11 @@ struct ContentView: View {
                             profileName: profile.name,
                             participantSessionID: participantSessionID,
                             sessionDay: sessionDay,
-                            device: device
+                            device: device,
+                            returnWelcome: { path.removeAll() },
+                            runAnotherScan: {
+                                returnToSessionMode(profileID: profileID, sessionID: participantSessionID)
+                            }
                         )
                     } else {
                         missingProfile
@@ -472,6 +525,10 @@ struct ContentView: View {
                         HealthDashboardScreen(
                             mode: .trend(profileID: profileID, sessionID: sessionID),
                             profileName: profile.name,
+                            returnWelcome: { path.removeAll() },
+                            runAnotherScan: hasSessionModeRoute(profileID: profileID, sessionID: sessionID)
+                                ? { returnToSessionMode(profileID: profileID, sessionID: sessionID) }
+                                : nil,
                             onSessionDeleted: { path = [.review] }
                         )
                     } else {
@@ -512,6 +569,49 @@ struct ContentView: View {
 
     private func profile(withID id: UUID) -> ParticipantProfile? {
         profiles.first { $0.id == id }
+    }
+
+    private func returnToSessionMode(profileID: UUID, sessionID: UUID? = nil) {
+        guard let destinationIndex = path.lastIndex(where: { route in
+            guard case .sessionMode(let routeProfileID, let routeSessionID, _, _, _) = route else {
+                return false
+            }
+            return routeProfileID == profileID && (sessionID == nil || routeSessionID == sessionID)
+        }) else {
+            return
+        }
+        path = Array(path[...destinationIndex])
+    }
+
+    private func hasSessionModeRoute(profileID: UUID, sessionID: UUID) -> Bool {
+        path.contains { route in
+            guard case .sessionMode(let routeProfileID, let routeSessionID, _, _, _) = route else {
+                return false
+            }
+            return routeProfileID == profileID && routeSessionID == sessionID
+        }
+    }
+
+    private func startHardwareFreeTasks(profileID: UUID) {
+        let today = participantSessions
+            .filter {
+                $0.profileID == profileID && Calendar.current.isDateInToday($0.startedAt)
+            }
+            .sorted { $0.startedAt < $1.startedAt }
+        if let session = today.first {
+            path.append(.debugCognitiveTasks(profileID, session.id))
+            return
+        }
+
+        let session = ParticipantSession(profileID: profileID)
+        modelContext.insert(session)
+        do {
+            try modelContext.save()
+            path.append(.debugCognitiveTasks(profileID, session.id))
+        } catch {
+            modelContext.rollback()
+            sessionErrorMessage = "The profile session could not be saved: \(error.localizedDescription)"
+        }
     }
 
     private func selectOrCreateSession(
@@ -558,7 +658,6 @@ private struct WelcomeScreen: View {
     let collect: () -> Void
     let review: () -> Void
     let logDrink: () -> Void
-    let debugTasks: () -> Void
 
     var body: some View {
         ZStack {
@@ -597,18 +696,10 @@ private struct WelcomeScreen: View {
                     .buttonStyle(SecondaryActionStyle())
 
                     Button(action: logDrink) {
-                        Label("Log HydroShot Drink", systemImage: "cup.and.saucer")
+                        Label("Log Brain Wave", systemImage: "cup.and.saucer")
                             .font(.headline)
                             .frame(maxWidth: .infinity)
                             .padding()
-                    }
-                    .buttonStyle(SecondaryActionStyle())
-
-                    Button(action: debugTasks) {
-                        Label("Debug Cognitive Task (No Device)", systemImage: "ladybug")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
                     }
                     .buttonStyle(SecondaryActionStyle())
 
@@ -617,6 +708,12 @@ private struct WelcomeScreen: View {
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .padding(.top, 8)
+
+                    Text("This statement has not been evaluated by the Food and Drug Administration. This product is not intended to diagnose, treat, cure, or prevent any disease.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.top, 2)
                 }
                 .padding(22)
                 .frame(maxWidth: 620)
@@ -854,7 +951,7 @@ private struct ProfileDetailScreen: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Recording files are stored in the app’s Documents/HydroShotRecordings folder.")
+            Text("Recording files are stored in this app’s Documents folder.")
         }
         .alert("Profile update", isPresented: $showingError) {
             Button("OK", role: .cancel) {}
@@ -939,6 +1036,30 @@ struct FeaturePlaceholderScreen: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct PostScanNavigationActions: View {
+    let runAnotherScan: (() -> Void)?
+    let returnWelcome: () -> Void
+
+    var body: some View {
+        VStack(spacing: 10) {
+            if let runAnotherScan {
+                Button(action: runAnotherScan) {
+                    Label("Run another scan", systemImage: "arrow.clockwise")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding()
+                }
+                .buttonStyle(PrimaryActionStyle())
+            }
+            Button("Return to Welcome Screen", action: returnWelcome)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(AppPalette.cyan)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+        }
     }
 }
 

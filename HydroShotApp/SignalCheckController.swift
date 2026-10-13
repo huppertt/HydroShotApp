@@ -8,8 +8,10 @@ struct SignalCheckResult {
     let passed: Bool
     let summary: String
     let channels: [(name: String, result: String, passed: Bool)]
+    var eegStreamDiagnostics: EEGStreamDiagnostics? = nil
 }
 
+/// Owns the timed hardware quality check shown before a capture session.
 @MainActor
 final class SignalCheckController: ObservableObject {
     @Published private(set) var isChecking = false
@@ -57,10 +59,13 @@ final class SignalCheckController: ObservableObject {
                     self.isChecking = false
                     self.secondsRemaining = 0
                     let report = muse.lastSignalQualityReport
-                    var channels = (report?.fnirs?.channels ?? []).map { channel in
-                        (channel.channel.displayName, String(describing: channel.level), channel.isGood)
+                    var channels: [(name: String, result: String, passed: Bool)] = []
+                    if device.includesFNIRS {
+                        channels.append(contentsOf: (report?.fnirs?.channels ?? []).map { channel in
+                            (channel.channel.displayName, String(describing: channel.level), channel.isGood)
+                        })
                     }
-                    if let eeg = report?.eeg, !eeg.isPlaceholder {
+                    if device.includesEEG, let eeg = report?.eeg, !eeg.isPlaceholder {
                         channels.append(contentsOf: eeg.electrodes.map { electrode in
                             (
                                 "EEG \(electrode.electrode.displayName)",
@@ -69,36 +74,46 @@ final class SignalCheckController: ObservableObject {
                             )
                         })
                     }
-                    let summary = report.map { $0.passed
-                        ? "The Muse signal quality check passed."
-                        : "One or more Muse sensors need adjustment."
-                    } ?? "The Muse signal quality check did not return a complete report."
-                    self.result = SignalCheckResult(passed: passed, summary: summary, channels: channels)
+                    let eegReport = report?.eeg
+                    let selectedReportPassed =
+                        (!device.includesFNIRS || (report?.fnirs?.allGood == true)) &&
+                        (!device.includesEEG && device.includesFNIRS ||
+                         (device.includesEEG && eegReport?.isPlaceholder == false && eegReport?.passed == true))
+                    let summary = report == nil
+                        ? "The MUSE signal quality check did not return a complete report."
+                        : selectedReportPassed
+                            ? "\(device.subtitle) signal quality looks good. You can continue."
+                            : "One or more selected sensors need adjustment."
+                    self.record(SignalCheckResult(
+                        passed: report != nil && selectedReportPassed,
+                        summary: summary,
+                        channels: channels
+                    ))
                 }
             }
             return
         }
 
-        guard MendiManager.shared.isConnected else {
-            connectionError = "Connect the Mendi NIRS device before checking signal quality."
-            return
-        }
-        if device.includesEEG && !EEGManager.shared.isConnected {
-            connectionError = "Connect the SereniBrain EEG device before checking signal quality."
+        guard (!device.includesFNIRS || MendiManager.shared.isConnected),
+              (!device.includesEEG || EEGManager.shared.isConnected)
+        else {
+            connectionError = "Connect all selected devices before checking signal quality."
             return
         }
 
         sampleTimes = []
         lastSampleIndex = -1
         isChecking = true
-        MendiManager.shared.startCollection()
+        if device.includesFNIRS { MendiManager.shared.startCollection() }
         if device.includesEEG {
             EEGManager.shared.startCollection()
         }
 
         samplePollTimer?.invalidate()
-        samplePollTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.pollMendiSamples() }
+        if device.includesFNIRS {
+            samplePollTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.pollMendiSamples() }
+            }
         }
         countdownTimer?.invalidate()
         countdownTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
@@ -120,7 +135,7 @@ final class SignalCheckController: ObservableObject {
         countdownTimer = nil
         samplePollTimer = nil
         if isChecking, let device, !device.usesMuseKit {
-            MendiManager.shared.stopCollection()
+            if device.includesFNIRS { MendiManager.shared.stopCollection() }
             if device.includesEEG { EEGManager.shared.stopCollection() }
         } else if isChecking {
             DeviceRuntime.muse.disconnect()
@@ -141,73 +156,94 @@ final class SignalCheckController: ObservableObject {
     private func finishMendiCheck() {
         samplePollTimer?.invalidate()
         samplePollTimer = nil
-        let mendi = MendiManager.shared
         let device = device ?? .mendiNIRS
-        mendi.stopCollection()
+        let mendi = MendiManager.shared
+        if device.includesFNIRS { mendi.stopCollection() }
         if device.includesEEG { EEGManager.shared.stopCollection() }
 
-        guard let first = sampleTimes.first, let last = sampleTimes.last, last > first else {
-            result = SignalCheckResult(
-                passed: false,
-                summary: "No usable NIRS samples were received. Check the device connection and try again.",
-                channels: []
-            )
-            isChecking = false
-            return
-        }
+        var channels: [(name: String, result: String, passed: Bool)] = []
+        var modalityPassed = true
+        var lightWarning = false
+        if device.includesFNIRS {
+            guard let first = sampleTimes.first, let last = sampleTimes.last, last > first else {
+                record(SignalCheckResult(
+                    passed: false,
+                    summary: "No usable fNIRS samples were received. Check the connection and try again.",
+                    channels: []
+                ))
+                isChecking = false
+                return
+            }
 
-        let rate = Double(sampleTimes.count - 1) / (last - first)
-        let corrected = [
-            NIRSQualityEstimator.ChannelSamples(channel: .leftLong, wavelength1: mendi.data[0], wavelength2: mendi.data[1]),
-            NIRSQualityEstimator.ChannelSamples(channel: .rightLong, wavelength1: mendi.data[2], wavelength2: mendi.data[3]),
-            NIRSQualityEstimator.ChannelSamples(channel: .short, wavelength1: mendi.data[4], wavelength2: mendi.data[5]),
-        ]
-        let raw = [
-            NIRSQualityEstimator.ChannelSamples(channel: .leftLong, wavelength1: mendi.rawUncorrected[0], wavelength2: mendi.rawUncorrected[1]),
-            NIRSQualityEstimator.ChannelSamples(channel: .rightLong, wavelength1: mendi.rawUncorrected[2], wavelength2: mendi.rawUncorrected[3]),
-            NIRSQualityEstimator.ChannelSamples(channel: .short, wavelength1: mendi.rawUncorrected[4], wavelength2: mendi.rawUncorrected[5]),
-        ]
-
-        guard let report = NIRSQualityEstimator.evaluate(fs: rate, channels: corrected, ambientChannels: raw) else {
-            result = SignalCheckResult(
-                passed: false,
-                summary: "There was not enough signal to evaluate sensor contact. Adjust the headset and try again.",
-                channels: []
-            )
-            isChecking = false
-            return
+            let rate = Double(sampleTimes.count - 1) / (last - first)
+            let corrected = [
+                NIRSQualityEstimator.ChannelSamples(channel: .leftLong, wavelength1: mendi.data[0], wavelength2: mendi.data[1]),
+                NIRSQualityEstimator.ChannelSamples(channel: .rightLong, wavelength1: mendi.data[2], wavelength2: mendi.data[3]),
+                NIRSQualityEstimator.ChannelSamples(channel: .short, wavelength1: mendi.data[4], wavelength2: mendi.data[5]),
+            ]
+            let raw = [
+                NIRSQualityEstimator.ChannelSamples(channel: .leftLong, wavelength1: mendi.rawUncorrected[0], wavelength2: mendi.rawUncorrected[1]),
+                NIRSQualityEstimator.ChannelSamples(channel: .rightLong, wavelength1: mendi.rawUncorrected[2], wavelength2: mendi.rawUncorrected[3]),
+                NIRSQualityEstimator.ChannelSamples(channel: .short, wavelength1: mendi.rawUncorrected[4], wavelength2: mendi.rawUncorrected[5]),
+            ]
+            guard let report = NIRSQualityEstimator.evaluate(fs: rate, channels: corrected, ambientChannels: raw) else {
+                record(SignalCheckResult(
+                    passed: false,
+                    summary: "There was not enough fNIRS signal to evaluate sensor contact. Adjust the headset and try again.",
+                    channels: []
+                ))
+                isChecking = false
+                return
+            }
+            if let means = Self.baseline(mendi) {
+                mendi.setSessionBaseline(
+                    left660: means[0], left805: means[1],
+                    right660: means[2], right805: means[3],
+                    ss660: means[4], ss805: means[5]
+                )
+            }
+            lightWarning = report.ambient?.isContaminated == true
+            modalityPassed = report.allGood && !lightWarning
+            channels.append(contentsOf: report.channels.map {
+                ($0.channel.displayName, String(format: "%.1f dB", $0.cardiacSNRdB), $0.isGood)
+            })
         }
-
-        if let means = Self.baseline(mendi) {
-            mendi.setSessionBaseline(
-                left660: means[0], left805: means[1],
-                right660: means[2], right805: means[3],
-                ss660: means[4], ss805: means[5]
-            )
+        if device.includesEEG {
+            if let eegReport = EEGQualityEstimator.evaluate(samples: EEGManager.shared.eegdata),
+               let channel = eegReport.channel {
+                channels.append((
+                    "EEG channel",
+                    String(
+                        format: "SD %.0f · range %.0f · artifacts %.0f%% · %@",
+                        channel.stdRawUnits,
+                        channel.peakToPeakRawUnits,
+                        channel.artifactFraction * 100,
+                        String(describing: channel.level)
+                    ),
+                    channel.isGood
+                ))
+                modalityPassed = modalityPassed && channel.isGood
+            } else {
+                modalityPassed = false
+                channels.append(("EEG channel", "No usable signal", false))
+            }
         }
-
-        let lightWarning = report.ambient?.isContaminated == true
-        var channels = report.channels.map {
-            ($0.channel.displayName, String(format: "%.1f dB", $0.cardiacSNRdB), $0.isGood)
-        }
-        if device.includesEEG,
-           let eegReport = EEGQualityEstimator.evaluate(samples: EEGManager.shared.eegdata),
-           let channel = eegReport.channel {
-            channels.append((
-                "SereniBrain EEG",
-                String(format: "%.0f raw units · %@", channel.stdRawUnits, String(describing: channel.level)),
-                channel.isGood
-            ))
-        }
-        let passed = report.allGood && !(report.ambient?.isContaminated ?? false)
         let summary = lightWarning
-            ? "Room-light flicker is affecting the signal. Dim the lights and check again."
-            : passed
-                ? "NIRS contact looks good. You can continue."
-                : "Reposition the headset so the sensors sit flat against the scalp."
-
-        result = SignalCheckResult(passed: passed, summary: summary, channels: channels)
+            ? "Room-light flicker is affecting the fNIRS signal. Dim the lights and check again."
+            : modalityPassed
+                ? "\(device.subtitle) signal quality looks good. You can continue."
+                : "Reposition the selected headset sensors and check again."
+        record(SignalCheckResult(
+            passed: modalityPassed,
+            summary: summary,
+            channels: channels,
+            eegStreamDiagnostics: device.includesEEG ? EEGManager.shared.streamDiagnostics : nil
+        ))
         isChecking = false
+    }
+
+    private func record(_ result: SignalCheckResult) {
+        self.result = result
     }
 
     private static func baseline(_ manager: MendiManager) -> [Double]? {
@@ -228,6 +264,8 @@ final class QuickSessionController: ObservableObject {
     @Published private(set) var isRunning = false
     @Published private(set) var secondsRemaining = duration
     @Published private(set) var errorMessage: String?
+    @Published private(set) var taskGLMAnalysis: TaskGLMAnalysis?
+    @Published private(set) var taskGLMAnalysisError: String?
     @Published private(set) var savedSessionID: UUID?
     @Published private(set) var startedAt: Date?
 
@@ -274,13 +312,15 @@ final class QuickSessionController: ObservableObject {
         self.sessionID = UUID()
         self.hasFinished = false
         self.savedSessionID = nil
+        self.taskGLMAnalysis = nil
+        self.taskGLMAnalysisError = nil
         self.museRecordingURL = nil
         self.secondsRemaining = duration
         self.errorMessage = nil
 
         if device.usesMuseKit {
             let configuration = MuseTaskConfiguration(
-                record: .allEnabled,
+                record: MuseRecordFlags(nirs: device.includesFNIRS, eeg: device.includesEEG, accel: false),
                 enableRealtimeProcessing: false,
                 enableNeuroFeedback: false,
                 expectedEvents: []
@@ -298,15 +338,13 @@ final class QuickSessionController: ObservableObject {
                 type: .startAcquisition
             )
         } else {
-            guard MendiManager.shared.isConnected else {
-                errorMessage = "The Mendi NIRS device is disconnected."
+            guard (!device.includesFNIRS || MendiManager.shared.isConnected),
+                  (!device.includesEEG || EEGManager.shared.isConnected)
+            else {
+                errorMessage = "A selected recording device is disconnected."
                 return
             }
-            if device.includesEEG && !EEGManager.shared.isConnected {
-                errorMessage = "The SereniBrain EEG device is disconnected."
-                return
-            }
-            MendiManager.shared.startCollection()
+            if device.includesFNIRS { MendiManager.shared.startCollection() }
             if device.includesEEG { EEGManager.shared.startCollection() }
         }
 
@@ -380,6 +418,18 @@ final class QuickSessionController: ObservableObject {
 
         let completedAt = Date()
         let actualDuration = startedAt.map { completedAt.timeIntervalSince($0) } ?? 0
+        let taskTiming: (phases: [GoNoGoPhaseEvent], startedAt: Date, duration: Double)?
+        if let cognitiveTask {
+            taskTiming = (cognitiveTask.phases, cognitiveTask.startedAt, cognitiveTask.durationSeconds)
+        } else if let nBackTask {
+            taskTiming = (nBackTask.phases, nBackTask.startedAt, nBackTask.durationSeconds)
+        } else if let memoryTask {
+            taskTiming = (memoryTask.phases, memoryTask.startedAt, memoryTask.durationSeconds)
+        } else if let trailMakingTask {
+            taskTiming = (trailMakingTask.phases, trailMakingTask.startedAt, trailMakingTask.durationSeconds)
+        } else {
+            taskTiming = nil
+        }
         var nirsPath: String?
         var eegPath: String?
         var summaryMetricsJSON: String?
@@ -415,7 +465,7 @@ final class QuickSessionController: ObservableObject {
                     summaryError = "The JSON recording was saved, but temporary Muse CSV files could not be removed: \(error.localizedDescription)"
                 }
             } else {
-                MendiManager.shared.stopCollection()
+                if device.includesFNIRS { MendiManager.shared.stopCollection() }
                 if device.includesEEG { EEGManager.shared.stopCollection() }
                 let fileURL = try Self.writeMendiJSON(
                     profileID: profileID,
@@ -433,39 +483,67 @@ final class QuickSessionController: ObservableObject {
                 if device.includesEEG { eegPath = fileURL.path }
             }
 
-            if let nirsPath, let cognitiveTask {
+            var taskGLMAnalysisJSON: String?
+            if let nirsPath,
+               cognitiveTask != nil || nBackTask != nil || memoryTask != nil || trailMakingTask != nil {
                 let recordingURL = URL(fileURLWithPath: nirsPath)
                 var recording = try RecordingDataFile.read(from: recordingURL)
                 recording.cognitiveTask = cognitiveTask
-                try recording.write(to: recordingURL)
-            }
-            if let nirsPath, let nBackTask {
-                let recordingURL = URL(fileURLWithPath: nirsPath)
-                var recording = try RecordingDataFile.read(from: recordingURL)
                 recording.nBackTask = nBackTask
-                try recording.write(to: recordingURL)
-            }
-            if let nirsPath, let memoryTask {
-                let recordingURL = URL(fileURLWithPath: nirsPath)
-                var recording = try RecordingDataFile.read(from: recordingURL)
                 recording.memoryTask = memoryTask
-                try recording.write(to: recordingURL)
-            }
-            if let nirsPath, let trailMakingTask {
-                let recordingURL = URL(fileURLWithPath: nirsPath)
-                var recording = try RecordingDataFile.read(from: recordingURL)
                 recording.trailMakingTask = trailMakingTask
+
+                if let taskTiming {
+                    do {
+                        let analysis = try SessionSummaryAnalyzer.analyzeTask(
+                            recording: recording,
+                            device: device,
+                            phases: taskTiming.phases,
+                            recordingStartedAt: startedAt ?? taskTiming.startedAt,
+                            taskStartedAt: taskTiming.startedAt,
+                            duration: taskTiming.duration
+                        )
+                        recording.taskGLMAnalysis = analysis
+                        taskGLMAnalysis = analysis
+                        let encoded = try JSONEncoder().encode(analysis)
+                        guard let json = String(data: encoded, encoding: .utf8) else {
+                            throw NSError(
+                                domain: "BrainWaveTaskGLM",
+                                code: 1,
+                                userInfo: [NSLocalizedDescriptionKey: "The task GLM results could not be encoded."]
+                            )
+                        }
+                        taskGLMAnalysisJSON = json
+                    } catch {
+                        taskGLMAnalysisError = error.localizedDescription
+                        recording.taskGLMAnalysisError = taskGLMAnalysisError
+                    }
+                }
                 try recording.write(to: recordingURL)
             }
 
             if let nirsPath {
                 do {
-                    let metrics = try SessionSummaryAnalyzer.analyze(
-                        device: device,
-                        nirsURL: URL(fileURLWithPath: nirsPath),
-                        eegURL: eegPath.map { URL(fileURLWithPath: $0) },
-                        duration: actualDuration
-                    )
+                    let recordingURL = URL(fileURLWithPath: nirsPath)
+                    let metrics: SessionSummaryMetrics
+                    if let taskTiming {
+                        let recording = try RecordingDataFile.read(from: recordingURL)
+                        metrics = try SessionSummaryAnalyzer.analyzeTaskRest(
+                            recording: recording,
+                            device: device,
+                            phases: taskTiming.phases,
+                            recordingStartedAt: startedAt ?? taskTiming.startedAt,
+                            taskStartedAt: taskTiming.startedAt,
+                            duration: taskTiming.duration
+                        )
+                    } else {
+                        metrics = try SessionSummaryAnalyzer.analyze(
+                            device: device,
+                            nirsURL: recordingURL,
+                            eegURL: eegPath.map { URL(fileURLWithPath: $0) },
+                            duration: actualDuration
+                        )
+                    }
                     let encoded = try JSONEncoder().encode(metrics)
                     guard let json = String(data: encoded, encoding: .utf8) else {
                         throw NSError(
@@ -475,10 +553,10 @@ final class QuickSessionController: ObservableObject {
                         )
                     }
                     summaryMetricsJSON = json
-                    var recording = try RecordingDataFile.read(from: URL(fileURLWithPath: nirsPath))
+                    var recording = try RecordingDataFile.read(from: recordingURL)
                     recording.summaryMetrics = metrics
                     recording.summaryError = summaryError
-                    try recording.write(to: URL(fileURLWithPath: nirsPath))
+                    try recording.write(to: recordingURL)
                 } catch {
                     summaryError = [summaryError, error.localizedDescription]
                         .compactMap { $0 }
@@ -503,7 +581,7 @@ final class QuickSessionController: ObservableObject {
                 durationSeconds: actualDuration,
                 qualityPassed: qualityPassed,
                 qualityWarning: qualityWarning,
-                nirsFilePath: nirsPath,
+                nirsFilePath: device.includesFNIRS ? nirsPath : nil,
                 eegFilePath: eegPath,
                 summaryMetricsJSON: summaryMetricsJSON,
                 summaryError: summaryError,
@@ -550,7 +628,9 @@ final class QuickSessionController: ObservableObject {
                         )
                     }
                     return json
-                }
+                },
+                taskGLMAnalysisJSON: taskGLMAnalysisJSON,
+                taskGLMAnalysisError: taskGLMAnalysisError
             )
             modelContext.insert(record)
             try modelContext.save()
@@ -573,13 +653,6 @@ final class QuickSessionController: ObservableObject {
         qualityWarning: String
     ) throws -> URL {
         let mendi = MendiManager.shared
-        guard let sampleCount = mendi.data.first?.count, sampleCount > 0 else {
-            throw NSError(
-                domain: "HydroShotRecording",
-                code: 2,
-                userInfo: [NSLocalizedDescriptionKey: "No NIRS samples were received."]
-            )
-        }
         let headers = [
             "uncorrected_660_left", "uncorrected_805_left", "uncorrected_660_right",
             "uncorrected_805_right", "uncorrected_660_short", "uncorrected_805_short",
@@ -590,22 +663,34 @@ final class QuickSessionController: ObservableObject {
             "event_marker",
         ]
         let sourceColumns = mendi.rawUncorrected + mendi.ambient + Array(mendi.data.prefix(13))
-        let count = min(sampleCount, sourceColumns.prefix(headers.count).map(\.count).min() ?? 0)
-        guard count > 0 else {
-            throw NSError(
-                domain: "HydroShotRecording",
-                code: 4,
-                userInfo: [NSLocalizedDescriptionKey: "The Mendi data channels did not contain aligned samples."]
+        let nirs: RecordingSignalData?
+        if device.includesFNIRS {
+            guard let sampleCount = mendi.data.first?.count, sampleCount > 0 else {
+                throw NSError(
+                    domain: "BrainWaveRecording",
+                    code: 2,
+                    userInfo: [NSLocalizedDescriptionKey: "No fNIRS samples were received."]
+                )
+            }
+            let count = min(sampleCount, sourceColumns.prefix(headers.count).map(\.count).min() ?? 0)
+            guard count > 0 else {
+                throw NSError(
+                    domain: "BrainWaveRecording",
+                    code: 4,
+                    userInfo: [NSLocalizedDescriptionKey: "The fNIRS channels did not contain aligned samples."]
+                )
+            }
+            let sampleRate = 31.2
+            nirs = RecordingSignalData(
+                sampleRateHz: sampleRate,
+                timeSeconds: (0..<count).map { Double($0) / sampleRate },
+                columns: Dictionary(uniqueKeysWithValues: zip(headers, sourceColumns).map {
+                    ($0.0, Array($0.1.prefix(count)))
+                })
             )
+        } else {
+            nirs = nil
         }
-        let sampleRate = 31.2
-        let nirs = RecordingSignalData(
-            sampleRateHz: sampleRate,
-            timeSeconds: (0..<count).map { Double($0) / sampleRate },
-            columns: Dictionary(uniqueKeysWithValues: zip(headers, sourceColumns).map {
-                ($0.0, Array($0.1.prefix(count)))
-            })
-        )
         let eeg: RecordingSignalData?
         if device.includesEEG {
             let values = EEGManager.shared.eegdata
@@ -653,22 +738,27 @@ final class QuickSessionController: ObservableObject {
         qualityPassed: Bool,
         qualityWarning: String
     ) throws -> URL {
-        let opticsURL = sourceDirectory.appendingPathComponent("optics.csv")
-        let optics = try readCSV(at: opticsURL)
-        guard let times = optics.columns["time"], !times.isEmpty else {
-            throw NSError(
-                domain: "HydroShotRecording",
-                code: 5,
-                userInfo: [NSLocalizedDescriptionKey: "MuseKit did not record any timestamped optics samples."]
+        let nirs: RecordingSignalData?
+        if device.includesFNIRS {
+            let opticsURL = sourceDirectory.appendingPathComponent("optics.csv")
+            let optics = try readCSV(at: opticsURL)
+            guard let times = optics.columns["time"], !times.isEmpty else {
+                throw NSError(
+                    domain: "BrainWaveRecording",
+                    code: 5,
+                    userInfo: [NSLocalizedDescriptionKey: "MUSE did not record any timestamped fNIRS samples."]
+                )
+            }
+            var nirsColumns = optics.columns
+            nirsColumns.removeValue(forKey: "time")
+            nirs = RecordingSignalData(
+                sampleRateHz: samplingRate(times),
+                timeSeconds: times,
+                columns: nirsColumns
             )
+        } else {
+            nirs = nil
         }
-        var nirsColumns = optics.columns
-        nirsColumns.removeValue(forKey: "time")
-        let nirs = RecordingSignalData(
-            sampleRateHz: samplingRate(times),
-            timeSeconds: times,
-            columns: nirsColumns
-        )
 
         let eegURL = sourceDirectory.appendingPathComponent("eeg.csv")
         let eeg: RecordingSignalData?

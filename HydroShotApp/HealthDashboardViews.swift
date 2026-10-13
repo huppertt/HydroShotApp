@@ -139,16 +139,159 @@ private enum DashboardCategory: String, CaseIterable, Identifiable {
 }
 
 @MainActor
+private struct DashboardTaskActivity {
+    let analysis: TaskGLMAnalysis?
+    let errorMessage: String?
+    let summaryError: String?
+    let hasSummaryMetrics: Bool
+    let device: CaptureDevice
+
+    init(scan: RecordingSession) {
+        analysis = scan.taskGLMAnalysis
+        errorMessage = scan.taskGLMAnalysisError
+        summaryError = scan.summaryError
+        hasSummaryMetrics = scan.summaryMetrics != nil
+        device = scan.device
+    }
+}
+
+private enum DashboardCognitiveTaskKind: String, CaseIterable, Identifiable {
+    case goNoGo
+    case nBack
+    case memory
+    case trails
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .goNoGo: "Go-No-Go"
+        case .nBack: "N-back"
+        case .memory: "Memory"
+        case .trails: "Trails"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .goNoGo: "hand.tap"
+        case .nBack: "textformat.abc"
+        case .memory: "square.grid.2x2"
+        case .trails: "point.topleft.down.to.point.bottomright.curvepath"
+        }
+    }
+
+    var scoreTitle: String {
+        self == .trails ? "Completion rate" : "Accuracy"
+    }
+
+    var timeTitle: String {
+        self == .trails ? "Puzzle completion time" : "Correct-response reaction time"
+    }
+}
+
+private struct DashboardCognitiveResult: Identifiable {
+    let title: String
+    let value: String
+
+    var id: String { title }
+}
+
+private struct DashboardCognitiveTaskRun: Identifiable {
+    let kind: DashboardCognitiveTaskKind
+    let startedAt: Date
+    let level: String
+    let scorePercent: Double
+    let timeMilliseconds: Double?
+    let results: [DashboardCognitiveResult]
+    let activity: DashboardTaskActivity?
+
+    var id: String { "\(kind.rawValue)-\(startedAt.timeIntervalSince1970)" }
+}
+
+private struct DashboardMetricObservation: Identifiable {
+    let id: UUID
+    let profileID: UUID
+    let startedAt: Date
+    let metrics: SessionSummaryMetrics
+    let isTaskRest: Bool
+}
+
+@MainActor
 private struct DashboardSession: Identifiable {
     let id: UUID
     let profileID: UUID
     let participantSessionID: UUID?
     let startedAt: Date
     let summaryMetrics: SessionSummaryMetrics?
+    let summaryObservations: [DashboardMetricObservation]
     let cognitiveTasks: [CognitiveTaskPerformance]
     let nBackTasks: [NBackTaskPerformance]
     let memoryTasks: [MemoryTaskPerformance]
     let trailMakingTasks: [TrailMakingTaskPerformance]
+    let taskActivities: [Date: DashboardTaskActivity]
+    let containsTaskRestMetrics: Bool
+
+    var cognitiveTaskRuns: [DashboardCognitiveTaskRun] {
+        let goNoGoRuns = cognitiveTasks.map { task in
+            DashboardCognitiveTaskRun(
+                kind: .goNoGo,
+                startedAt: task.startedAt,
+                level: task.difficulty?.title ?? "Easy",
+                scorePercent: task.percentCorrect,
+                timeMilliseconds: task.averageReactionTimeMilliseconds,
+                results: [
+                    DashboardCognitiveResult(title: "Correct responses", value: "\(task.correctTrials) / \(task.totalTrials)"),
+                    DashboardCognitiveResult(title: "Go / No-Go trials", value: "\(task.goTrials) / \(task.noGoTrials)")
+                ],
+                activity: taskActivities[task.startedAt]
+            )
+        }
+        let nBackRuns = nBackTasks.map { task in
+            DashboardCognitiveTaskRun(
+                kind: .nBack,
+                startedAt: task.startedAt,
+                level: task.level.title,
+                scorePercent: task.percentCorrect,
+                timeMilliseconds: task.averageReactionTimeMilliseconds,
+                results: [
+                    DashboardCognitiveResult(title: "Correct responses", value: "\(task.correctTrials) / \(task.totalTrials)"),
+                    DashboardCognitiveResult(title: "Target trials", value: "\(task.targetTrials)")
+                ],
+                activity: taskActivities[task.startedAt]
+            )
+        }
+        let memoryRuns = memoryTasks.map { task in
+            DashboardCognitiveTaskRun(
+                kind: .memory,
+                startedAt: task.startedAt,
+                level: task.level.title,
+                scorePercent: task.percentCorrect,
+                timeMilliseconds: task.averageReactionTimeMilliseconds,
+                results: [
+                    DashboardCognitiveResult(title: "Correct responses", value: "\(task.correctTrials) / \(task.totalTrials)"),
+                    DashboardCognitiveResult(title: "Target objects", value: "\(task.targetTrials)"),
+                    DashboardCognitiveResult(title: "Study sets", value: "\(task.blocks.count)")
+                ],
+                activity: taskActivities[task.startedAt]
+            )
+        }
+        let trailsRuns = trailMakingTasks.map { task in
+            DashboardCognitiveTaskRun(
+                kind: .trails,
+                startedAt: task.startedAt,
+                level: task.level.title,
+                scorePercent: task.percentComplete,
+                timeMilliseconds: task.averageCompletionTimeMilliseconds,
+                results: [
+                    DashboardCognitiveResult(title: "Puzzles completed", value: "\(task.completedPuzzles) / \(task.totalPuzzles)"),
+                    DashboardCognitiveResult(title: "Incorrect selections", value: "\(task.incorrectResponses)")
+                ],
+                activity: taskActivities[task.startedAt]
+            )
+        }
+        return (goNoGoRuns + nBackRuns + memoryRuns + trailsRuns).sorted { $0.startedAt < $1.startedAt }
+    }
 
     init(scan: RecordingSession) {
         id = scan.id
@@ -156,10 +299,14 @@ private struct DashboardSession: Identifiable {
         participantSessionID = scan.participantSessionID
         startedAt = scan.startedAt
         summaryMetrics = scan.summaryMetrics
+        summaryObservations = Self.summaryObservations(for: [scan])
         cognitiveTasks = scan.cognitiveTask.map { [$0] } ?? []
         nBackTasks = scan.nBackTask.map { [$0] } ?? []
         memoryTasks = scan.memoryTask.map { [$0] } ?? []
         trailMakingTasks = scan.trailMakingTask.map { [$0] } ?? []
+        taskActivities = Self.taskActivities(for: [scan])
+        containsTaskRestMetrics = scan.summaryMetrics != nil
+            && (scan.cognitiveTask != nil || scan.nBackTask != nil || scan.memoryTask != nil || scan.trailMakingTask != nil)
     }
 
     init(scans: [RecordingSession], sessionID: UUID?) {
@@ -170,10 +317,49 @@ private struct DashboardSession: Identifiable {
         participantSessionID = sessionID
         startedAt = ordered.first?.startedAt ?? .now
         summaryMetrics = Self.average(metricRows)
+        summaryObservations = Self.summaryObservations(for: ordered)
         cognitiveTasks = ordered.compactMap(\.cognitiveTask)
         nBackTasks = ordered.compactMap(\.nBackTask)
         memoryTasks = ordered.compactMap(\.memoryTask)
         trailMakingTasks = ordered.compactMap(\.trailMakingTask)
+        taskActivities = Self.taskActivities(for: ordered)
+        containsTaskRestMetrics = ordered.contains { scan in
+            scan.summaryMetrics != nil
+                && (scan.cognitiveTask != nil || scan.nBackTask != nil || scan.memoryTask != nil || scan.trailMakingTask != nil)
+        }
+    }
+
+    private static func taskActivities(for scans: [RecordingSession]) -> [Date: DashboardTaskActivity] {
+        var result: [Date: DashboardTaskActivity] = [:]
+        for scan in scans {
+            let taskDates = [
+                scan.cognitiveTask?.startedAt,
+                scan.nBackTask?.startedAt,
+                scan.memoryTask?.startedAt,
+                scan.trailMakingTask?.startedAt,
+            ].compactMap { $0 }
+            for date in taskDates {
+                result[date] = DashboardTaskActivity(scan: scan)
+            }
+        }
+        return result
+    }
+
+    private static func summaryObservations(for scans: [RecordingSession]) -> [DashboardMetricObservation] {
+        scans.compactMap { scan in
+            guard let metrics = scan.summaryMetrics else { return nil }
+            let isTaskRest = scan.cognitiveTask != nil
+                || scan.nBackTask != nil
+                || scan.memoryTask != nil
+                || scan.trailMakingTask != nil
+            return DashboardMetricObservation(
+                id: scan.id,
+                profileID: scan.profileID,
+                startedAt: scan.startedAt,
+                metrics: metrics,
+                isTaskRest: isTaskRest
+            )
+        }
     }
 
     private static func average(_ rows: [SessionSummaryMetrics]) -> SessionSummaryMetrics? {
@@ -208,10 +394,11 @@ struct FullReviewDashboardScreen: View {
     @State private var selectedProfileID: UUID?
     let openProfile: (UUID) -> Void
     let selectSession: (UUID) -> Void
+    let returnWelcome: () -> Void
 
     private var selectedProfile: ParticipantProfile? {
-        guard let profileID = selectedProfileID ?? profiles.first?.id else { return nil }
-        return profiles.first { $0.id == profileID }
+        guard let selectedProfileID else { return nil }
+        return profiles.first { $0.id == selectedProfileID }
     }
 
     var body: some View {
@@ -224,31 +411,67 @@ struct FullReviewDashboardScreen: View {
                     sessions: sessions.filter { $0.profileID == selectedProfile.id },
                     profilePicker: { profilePicker },
                     openProfile: { openProfile(selectedProfile.id) },
-                    selectSession: { selectSession(selectedProfile.id) }
+                    selectSession: { selectSession(selectedProfile.id) },
+                    returnWelcome: returnWelcome
                 )
-            } else {
+            } else if profiles.isEmpty {
                 ZStack {
                     AppPalette.background.ignoresSafeArea()
                     ContentUnavailableView(
                         "No profiles yet",
                         systemImage: "person.crop.circle",
-                        description: Text("Create a profile and record a session before reviewing data.")
+                        description: Text("Create a profile before reviewing data.")
                     )
+                }
+            } else {
+                ZStack {
+                    AppPalette.background.ignoresSafeArea()
+                    VStack(alignment: .leading, spacing: 22) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Full Review")
+                                .font(.largeTitle.bold())
+                            Text("Choose a profile to view its recorded data.")
+                                .font(.body)
+                                .foregroundStyle(.secondary)
+                        }
+                        profilePicker
+                    }
+                    .padding(24)
+                    .frame(maxWidth: 620, maxHeight: .infinity, alignment: .topLeading)
                 }
             }
         }
         .navigationTitle("Full Review")
         .navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .bottom) {
+            Button("Return to Welcome Screen", action: returnWelcome)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(AppPalette.cyan)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity)
+                .background(AppPalette.background)
+        }
     }
 
     private var profilePicker: some View {
         Picker("Profile", selection: $selectedProfileID) {
+            Text("Select a profile").tag(nil as UUID?)
             ForEach(profiles) { profile in
                 Text(profile.name).tag(Optional(profile.id))
             }
         }
         .pickerStyle(.menu)
         .tint(AppPalette.cyan)
+        .font(.title3.weight(.semibold))
+        .padding(.horizontal, 18)
+        .padding(.vertical, 16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AppPalette.card, in: RoundedRectangle(cornerRadius: 16))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16)
+                .stroke(AppPalette.cyan.opacity(0.65), lineWidth: 2)
+        }
+        .accessibilityLabel("Select user profile for full review")
     }
 }
 
@@ -260,6 +483,8 @@ struct HealthDashboardScreen: View {
     var profilePicker: (() -> AnyView)? = nil
     var openProfile: (() -> Void)? = nil
     var selectSession: (() -> Void)? = nil
+    var returnWelcome: (() -> Void)? = nil
+    var runAnotherScan: (() -> Void)? = nil
     var onSessionDeleted: (() -> Void)? = nil
 
     @Query(sort: \RecordingSession.startedAt) private var allSessions: [RecordingSession]
@@ -279,6 +504,8 @@ struct HealthDashboardScreen: View {
         @ViewBuilder profilePicker: @escaping () -> some View = { EmptyView() },
         openProfile: (() -> Void)? = nil,
         selectSession: (() -> Void)? = nil,
+        returnWelcome: (() -> Void)? = nil,
+        runAnotherScan: (() -> Void)? = nil,
         onSessionDeleted: (() -> Void)? = nil
     ) {
         self.mode = mode
@@ -288,6 +515,8 @@ struct HealthDashboardScreen: View {
         self.profilePicker = { AnyView(profilePicker()) }
         self.openProfile = openProfile
         self.selectSession = selectSession
+        self.returnWelcome = returnWelcome
+        self.runAnotherScan = runAnotherScan
         self.onSessionDeleted = onSessionDeleted
     }
 
@@ -397,6 +626,13 @@ struct HealthDashboardScreen: View {
                             }
                         }
                     }
+
+                    if case .trend = mode, let returnWelcome {
+                        PostScanNavigationActions(
+                            runAnotherScan: runAnotherScan,
+                            returnWelcome: returnWelcome
+                        )
+                    }
                 }
                 .padding(20)
                 .frame(maxWidth: 760)
@@ -497,6 +733,7 @@ struct HealthDashboardScreen: View {
     }
 
     private func drinkReference(for session: DashboardSession) -> String {
+        let source = session.containsTaskRestMetrics ? "Includes cognitive-task rest · " : ""
         let sameDay = drinkLogs
             .filter {
                 $0.profileID == session.profileID &&
@@ -510,10 +747,10 @@ struct HealthDashboardScreen: View {
                 ? "\(minutes / 60)h \(minutes % 60)m"
                 : "\(minutes)m"
             return difference >= 0
-                ? "\(duration) since HydroShot drink"
-                : "\(duration) before HydroShot drink"
+                ? "\(source)\(duration) since Brain Wave"
+                : "\(source)\(duration) before Brain Wave"
         }
-        return session.id == scopedSessions.first?.id ? "Intake scan" : "Relative to intake scan"
+        return source + (session.id == scopedSessions.first?.id ? "Intake scan" : "Relative to intake scan")
     }
 
     private func deleteCurrentSession() {
@@ -700,6 +937,7 @@ private struct DashboardCategoryCard: View {
     }
 
     private func referenceLabel(for session: DashboardSession) -> String {
+        let source = session.containsTaskRestMetrics ? "Includes task-rest data · " : ""
         let drink = drinkLogs
             .filter {
                 $0.profileID == session.profileID &&
@@ -707,88 +945,26 @@ private struct DashboardCategoryCard: View {
             }
             .max { $0.loggedAt < $1.loggedAt }
         guard let drink else {
-            return session.id == sessions.first?.id ? "Intake scan" : "Compared with intake"
+            return source + (session.id == sessions.first?.id ? "Intake scan" : "Compared with intake")
         }
         let difference = Int(abs(session.startedAt.timeIntervalSince(drink.loggedAt)) / 60)
         let duration = difference >= 60 ? "\(difference / 60)h \(difference % 60)m" : "\(difference)m"
         return session.startedAt >= drink.loggedAt
-            ? "\(duration) since HydroShot drink"
-            : "\(duration) before HydroShot drink"
+            ? "\(source)\(duration) since Brain Wave"
+            : "\(source)\(duration) before Brain Wave"
     }
 
     @ViewBuilder
     private var cognitiveSummary: some View {
-        let goTasks = sessions.flatMap(\.cognitiveTasks).sorted { $0.startedAt < $1.startedAt }
-        let nBackTasks = sessions.flatMap(\.nBackTasks).sorted { $0.startedAt < $1.startedAt }
-        let memoryTasks = sessions.flatMap(\.memoryTasks).sorted { $0.startedAt < $1.startedAt }
-        let trailMakingTasks = sessions.flatMap(\.trailMakingTasks).sorted { $0.startedAt < $1.startedAt }
-        let accuracyValues = (
-            goTasks.map { ($0.startedAt, $0.percentCorrect) } +
-                nBackTasks.map { ($0.startedAt, $0.percentCorrect) } +
-                memoryTasks.map { ($0.startedAt, $0.percentCorrect) } +
-                trailMakingTasks.map { ($0.startedAt, $0.percentComplete) }
-        )
-        .sorted { $0.0 < $1.0 }
-        if !goTasks.isEmpty || !nBackTasks.isEmpty || !memoryTasks.isEmpty || !trailMakingTasks.isEmpty {
-            DashboardCognitiveSparkline(
-                accuracyValues: accuracyValues.map { $0.1 },
-                color: category.color
-            )
-                .frame(height: 74)
-            if let latest = nBackTasks.last {
-                Text("Latest N-back · \(latest.level.title)")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AppPalette.cyan)
-                cognitiveMetricLine(
-                    title: "N-back accuracy",
-                    value: String(format: "%.0f%%", latest.percentCorrect)
-                )
-                cognitiveMetricLine(
-                    title: "N-back target reaction",
-                    value: latest.averageReactionTimeMilliseconds.map { String(format: "%.0f ms", $0) } ?? "—"
-                )
+        let runs = sessions.flatMap(\.cognitiveTaskRuns).sorted { $0.startedAt < $1.startedAt }
+        if !runs.isEmpty {
+            ForEach(DashboardCognitiveTaskKind.allCases) { kind in
+                let taskRuns = runs.filter { $0.kind == kind }
+                if !taskRuns.isEmpty {
+                    DashboardTaskTrendPreview(kind: kind, runs: taskRuns)
+                }
             }
-            if let latest = goTasks.last {
-                Text("Latest Go-No-Go · \(latest.difficulty?.title ?? "Easy")")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AppPalette.cyan)
-                cognitiveMetricLine(
-                    title: "Go-No-Go accuracy",
-                    value: String(format: "%.0f%%", latest.percentCorrect)
-                )
-                cognitiveMetricLine(
-                    title: "Go-No-Go reaction",
-                    value: latest.averageReactionTimeMilliseconds.map { String(format: "%.0f ms", $0) } ?? "—"
-                )
-            }
-            if let latest = memoryTasks.last {
-                Text("Latest Memory · \(latest.level.title)")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AppPalette.cyan)
-                cognitiveMetricLine(
-                    title: "Memory accuracy",
-                    value: String(format: "%.0f%%", latest.percentCorrect)
-                )
-                cognitiveMetricLine(
-                    title: "Memory target reaction",
-                    value: latest.averageReactionTimeMilliseconds.map { String(format: "%.0f ms", $0) } ?? "—"
-                )
-            }
-            if let latest = trailMakingTasks.last {
-                Text("Latest Trails · \(latest.level.title)")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AppPalette.cyan)
-                cognitiveMetricLine(
-                    title: "Trails completion",
-                    value: String(format: "%.0f%%", latest.percentComplete)
-                )
-                cognitiveMetricLine(
-                    title: "Trails completion time",
-                    value: latest.averageCompletionTimeMilliseconds.map { String(format: "%.2f s", $0 / 1_000) } ?? "—"
-                )
-                cognitiveMetricLine(title: "Trails incorrect selections", value: "\(latest.incorrectResponses)")
-            }
-            Text("\(goTasks.count) Go-No-Go · \(nBackTasks.count) N-back · \(memoryTasks.count) Memory · \(trailMakingTasks.count) Trails tasks in these sessions")
+            Text("\(runs.count) task runs · trends are separated by task type")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         } else {
@@ -799,44 +975,72 @@ private struct DashboardCategoryCard: View {
         }
     }
 
-    private func cognitiveMetricLine(title: String, value: String) -> some View {
-        HStack {
-            Label(title, systemImage: "waveform.path")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Spacer()
-            Text(value)
-                .font(.caption.weight(.semibold).monospacedDigit())
+}
+
+private struct DashboardTaskTrendPreview: View {
+    let kind: DashboardCognitiveTaskKind
+    let runs: [DashboardCognitiveTaskRun]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(kind.title)
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("\(runs.count) \(runs.count == 1 ? "run" : "runs")")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            DashboardCognitiveTrendLine(
+                title: kind.scoreTitle,
+                values: runs.map(\.scorePercent),
+                color: .orange,
+                formattedValue: { String(format: "%.0f%%", $0) }
+            )
+            if runs.contains(where: { $0.timeMilliseconds != nil }) {
+                DashboardCognitiveTrendLine(
+                    title: kind.timeTitle,
+                    values: runs.compactMap(\.timeMilliseconds),
+                    color: AppPalette.cyan,
+                    formattedValue: { kind == .trails
+                        ? String(format: "%.2f s", $0 / 1_000)
+                        : String(format: "%.0f ms", $0)
+                    }
+                )
+            }
         }
+        .padding(10)
+        .background(AppPalette.background.opacity(0.65), in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
-private struct DashboardCognitiveSparkline: View {
-    let accuracyValues: [Double]
+private struct DashboardCognitiveTrendLine: View {
+    let title: String
+    let values: [Double]
     let color: Color
+    let formattedValue: (Double) -> String
 
     var body: some View {
-        GeometryReader { geometry in
-            let values = accuracyValues.map { min(max($0 / 100, 0), 1) }
-            ZStack {
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(AppPalette.background.opacity(0.75))
-                SparklinePath(values: values)
-                    .stroke(color, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
-                    .frame(width: geometry.size.width - 20, height: geometry.size.height - 20)
-                    .padding(10)
-                if accuracyValues.count == 1 {
-                    Circle()
-                        .fill(color)
-                        .frame(width: 7, height: 7)
+        HStack(spacing: 12) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(width: 112, alignment: .leading)
+                .lineLimit(2)
+            SparklinePath(values: values)
+                .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                .frame(height: 30)
+                .overlay {
+                    if values.count == 1 {
+                        Circle().fill(color).frame(width: 6, height: 6)
+                    }
                 }
-                Text("ACCURACY")
-                    .font(.system(size: 8, weight: .bold, design: .rounded))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .padding(8)
-            }
+            Text(values.last.map(formattedValue) ?? "—")
+                .font(.caption.weight(.semibold).monospacedDigit())
+                .frame(width: 62, alignment: .trailing)
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title) trend across \(values.count) runs")
     }
 }
 
@@ -964,24 +1168,32 @@ private struct DashboardCategoryDetail: View {
     }
 
     private func metricDetail(_ metric: DashboardMetric) -> some View {
-        let available = sessions.filter { metric.value(in: $0.summaryMetrics) != nil }
+        let available = sessions
+            .flatMap(\.summaryObservations)
+            .filter { metric.value(in: $0.metrics) != nil }
+            .sorted { $0.startedAt < $1.startedAt }
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(metric.title)
                     .font(.headline)
                 Spacer()
-                IntakeChange(metric: metric, sessions: sessions, compact: false)
+                IntakeChange(
+                    metric: metric,
+                    intake: metric.value(in: available.first?.metrics),
+                    current: metric.value(in: available.last?.metrics),
+                    compact: false
+                )
             }
 
-            DashboardLineChart(sessions: available, metric: metric)
+            DashboardLineChart(observations: available, metric: metric)
                 .frame(height: 150)
 
             HStack {
-                Text("Session")
+                Text("Recording")
                 Spacer()
                 Text("Value")
                 Spacer()
-                Text("vs intake")
+                Text("vs first")
             }
             .font(.caption2.weight(.bold))
             .foregroundStyle(.secondary)
@@ -992,18 +1204,27 @@ private struct DashboardCategoryDetail: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(available) { session in
-                    let isIntake = session.id == sessions.first?.id
+                ForEach(available) { observation in
+                    let isIntake = observation.id == available.first?.id
                     HStack(spacing: 8) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(isIntake ? "Intake scan" : session.startedAt.formatted(date: .abbreviated, time: .shortened))
+                            Text(observation.isTaskRest
+                                ? "Cognitive-task rest"
+                                : isIntake
+                                    ? "Intake scan"
+                                    : observation.startedAt.formatted(date: .abbreviated, time: .shortened))
                                 .lineLimit(1)
-                            Text(drinkReference(for: session))
+                            if observation.isTaskRest {
+                                Text(observation.startedAt.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text(drinkReference(for: observation))
                                 .font(.system(size: 9))
                                 .foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 4)
-                        Text(metric.formatted(metric.value(in: session.summaryMetrics)))
+                        Text(metric.formatted(metric.value(in: observation.metrics)))
                             .monospacedDigit()
                         Spacer(minLength: 4)
                         if isIntake {
@@ -1012,8 +1233,8 @@ private struct DashboardCategoryDetail: View {
                         } else {
                             IntakeChange(
                                 metric: metric,
-                                intake: metric.value(in: sessions.first?.summaryMetrics),
-                                current: metric.value(in: session.summaryMetrics),
+                                intake: metric.value(in: available.first?.metrics),
+                                current: metric.value(in: observation.metrics),
                                 compact: true
                             )
                         }
@@ -1021,7 +1242,7 @@ private struct DashboardCategoryDetail: View {
                     .font(.caption)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 7)
-                    .background(available.firstIndex(where: { $0.id == session.id }).map { $0.isMultiple(of: 2) } == true
+                    .background(available.firstIndex(where: { $0.id == observation.id }).map { $0.isMultiple(of: 2) } == true
                         ? AppPalette.background.opacity(0.65)
                         : .clear)
                     .clipShape(RoundedRectangle(cornerRadius: 7))
@@ -1029,7 +1250,7 @@ private struct DashboardCategoryDetail: View {
             }
 
             if metric.higherIsBetter == nil {
-                Text("Change is shown relative to intake; a preferred direction has not been assigned.")
+                Text("Change is shown relative to the first available value; a preferred direction has not been assigned.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -1040,6 +1261,44 @@ private struct DashboardCategoryDetail: View {
 
     @ViewBuilder
     private var cognitiveTaskDetails: some View {
+        let runs = sessions.flatMap(\.cognitiveTaskRuns).sorted { $0.startedAt < $1.startedAt }
+        if runs.isEmpty {
+            ContentUnavailableView(
+                "No cognitive task results",
+                systemImage: category.symbol,
+                description: Text("Go-No-Go, N-back, Memory, and Trails performance will appear here after a task is completed.")
+            )
+        } else {
+            ForEach(DashboardCognitiveTaskKind.allCases) { kind in
+                let taskRuns = runs.filter { $0.kind == kind }
+                if !taskRuns.isEmpty {
+                    NavigationLink {
+                        DashboardCognitiveTaskDetail(kind: kind, runs: taskRuns)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Label(kind.title, systemImage: kind.symbol)
+                                    .font(.headline)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.secondary)
+                            }
+                            DashboardTaskTrendPreview(kind: kind, runs: taskRuns)
+                                .foregroundStyle(.primary)
+                        }
+                        .padding()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(AppPalette.card, in: RoundedRectangle(cornerRadius: 16))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var legacyCognitiveTaskDetails: some View {
         let tasks = sessions
             .flatMap(\.cognitiveTasks)
             .sorted { $0.startedAt < $1.startedAt }
@@ -1089,6 +1348,7 @@ private struct DashboardCategoryDetail: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                    taskActivityReview(for: task.startedAt)
                 }
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1124,6 +1384,7 @@ private struct DashboardCategoryDetail: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                    taskActivityReview(for: task.startedAt)
                 }
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1157,6 +1418,7 @@ private struct DashboardCategoryDetail: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                    taskActivityReview(for: task.startedAt)
                 }
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1169,10 +1431,10 @@ private struct DashboardCategoryDetail: View {
                     Text("Trails · \(task.level.title) · \(task.startedAt.formatted(date: .abbreviated, time: .shortened))")
                         .font(.headline)
                     resultLine("Puzzles completed", value: "\(task.completedPuzzles) / \(task.totalPuzzles)")
-                    resultLine("Completion rate", value: String(format: "%.1f%%", task.percentComplete))
+                    resultLine("Accuracy / completion rate", value: String(format: "%.1f%%", task.percentComplete))
                     resultLine("Incorrect selections", value: "\(task.incorrectResponses)")
                     resultLine(
-                        "Average completion time",
+                        "Average completion reaction",
                         value: task.averageCompletionTimeMilliseconds.map { String(format: "%.2f s", $0 / 1_000) } ?? "—"
                     )
                     if let baseline = sameLevelTasks.first, baseline.startedAt < task.startedAt {
@@ -1189,6 +1451,7 @@ private struct DashboardCategoryDetail: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                    taskActivityReview(for: task.startedAt)
                 }
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1206,34 +1469,153 @@ private struct DashboardCategoryDetail: View {
         .font(.subheadline)
     }
 
-    private func drinkReference(for session: DashboardSession) -> String {
+    @ViewBuilder
+    private func taskActivityReview(for startedAt: Date) -> some View {
+        if let activity = sessions.compactMap({ $0.taskActivities[startedAt] }).first {
+            VStack(alignment: .leading, spacing: 8) {
+                TaskGLMSummaryView(
+                    analysis: activity.analysis,
+                    errorMessage: activity.errorMessage
+                        ?? (activity.analysis == nil && activity.device != .cognitiveOnly
+                            ? "No saved task activation analysis is available for this recording."
+                            : nil),
+                    device: activity.device,
+                    isDeviceFree: activity.device == .cognitiveOnly
+                )
+                if activity.device != .cognitiveOnly && !activity.hasSummaryMetrics {
+                    Label(
+                        "Rest-period health metrics are unavailable\(activity.summaryError.map { ": \($0)" } ?? ".")",
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(AppPalette.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        } else {
+            Text("No brain activity results are linked to this task run.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func drinkReference(for observation: DashboardMetricObservation) -> String {
         let drink = drinkLogs
             .filter {
-                $0.profileID == session.profileID &&
-                    Calendar.current.isDate($0.loggedAt, inSameDayAs: session.startedAt)
+                $0.profileID == observation.profileID &&
+                    Calendar.current.isDate($0.loggedAt, inSameDayAs: observation.startedAt)
             }
             .max { $0.loggedAt < $1.loggedAt }
         guard let drink else {
-            return session.id == sessions.first?.id ? "Intake scan" : "Compared with intake"
+            let firstObservation = sessions
+                .flatMap(\.summaryObservations)
+                .min { $0.startedAt < $1.startedAt }
+            return observation.isTaskRest
+                ? "No Brain Wave time logged"
+                : observation.id == firstObservation?.id
+                    ? "Intake scan"
+                    : "Compared with intake"
         }
-        let difference = session.startedAt.timeIntervalSince(drink.loggedAt)
+        let difference = observation.startedAt.timeIntervalSince(drink.loggedAt)
         let totalMinutes = Int(abs(difference) / 60)
         let elapsed = totalMinutes >= 60
             ? "\(totalMinutes / 60)h \(totalMinutes % 60)m"
             : "\(totalMinutes)m"
         return difference >= 0
-            ? "\(elapsed) since HydroShot"
-            : "\(elapsed) before HydroShot"
+            ? "\(elapsed) since Brain Wave"
+            : "\(elapsed) before Brain Wave"
+    }
+}
+
+private struct DashboardCognitiveTaskDetail: View {
+    let kind: DashboardCognitiveTaskKind
+    let runs: [DashboardCognitiveTaskRun]
+
+    var body: some View {
+        ZStack {
+            AppPalette.background.ignoresSafeArea()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    DashboardTaskTrendPreview(kind: kind, runs: runs)
+                    Text(kind == .trails
+                        ? "Trails time is the time to complete the puzzles, not a prompt reaction time."
+                        : "Reaction time is measured from stimulus presentation to response and averages only correct target responses.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    ForEach(runs.reversed()) { run in
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("\(run.level) · \(run.startedAt.formatted(date: .abbreviated, time: .shortened))")
+                                .font(.headline)
+                            cognitiveResultLine(kind.scoreTitle, value: String(format: "%.1f%%", run.scorePercent))
+                            cognitiveResultLine(
+                                kind.timeTitle,
+                                value: run.timeMilliseconds.map {
+                                    kind == .trails
+                                        ? String(format: "%.2f s", $0 / 1_000)
+                                        : String(format: "%.0f ms", $0)
+                                } ?? "—"
+                            )
+                            ForEach(run.results) { result in
+                                cognitiveResultLine(result.title, value: result.value)
+                            }
+                            if let activity = run.activity {
+                                TaskGLMSummaryView(
+                                    analysis: activity.analysis,
+                                    errorMessage: activity.errorMessage
+                                        ?? (activity.analysis == nil && activity.device != .cognitiveOnly
+                                            ? "No saved task activation analysis is available for this recording."
+                                            : nil),
+                                    device: activity.device,
+                                    isDeviceFree: activity.device == .cognitiveOnly
+                                )
+                                if activity.device != .cognitiveOnly && !activity.hasSummaryMetrics {
+                                    Label(
+                                        "Rest-period health metrics are unavailable\(activity.summaryError.map { ": \($0)" } ?? ".")",
+                                        systemImage: "exclamationmark.triangle.fill"
+                                    )
+                                    .font(.caption)
+                                    .foregroundStyle(AppPalette.warning)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                }
+                            } else {
+                                Text("No brain activity results are linked to this task run.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(AppPalette.card, in: RoundedRectangle(cornerRadius: 16))
+                    }
+                }
+                .padding(20)
+                .frame(maxWidth: 760)
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .navigationTitle("\(kind.title) Details")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func cognitiveResultLine(_ title: String, value: String) -> some View {
+        HStack {
+            Text(title).foregroundStyle(.secondary)
+            Spacer()
+            Text(value).monospacedDigit()
+        }
+        .font(.subheadline)
     }
 }
 
 private struct DashboardLineChart: View {
-    let sessions: [DashboardSession]
+    let observations: [DashboardMetricObservation]
     let metric: DashboardMetric
 
     var body: some View {
         GeometryReader { geometry in
-            let values = sessions.compactMap { metric.value(in: $0.summaryMetrics) }
+            let values = observations.compactMap { metric.value(in: $0.metrics) }
             let rect = CGRect(x: 42, y: 12, width: geometry.size.width - 56, height: geometry.size.height - 38)
             let low = values.min() ?? 0
             let high = values.max() ?? 1
@@ -1276,17 +1658,17 @@ private struct DashboardLineChart: View {
                     .font(.system(size: 9, design: .rounded))
                     .foregroundStyle(.secondary)
                     .position(x: 22, y: rect.maxY - 5)
-                Text("Intake")
+                Text("First")
                     .font(.system(size: 9))
                     .foregroundStyle(.secondary)
                     .position(x: rect.minX + 5, y: rect.maxY + 18)
-                Text(sessions.last?.startedAt.formatted(date: .omitted, time: .shortened) ?? "")
+                Text(observations.last?.startedAt.formatted(date: .omitted, time: .shortened) ?? "")
                     .font(.system(size: 9))
                     .foregroundStyle(.secondary)
                     .position(x: rect.maxX - 15, y: rect.maxY + 18)
             }
         }
-        .accessibilityLabel("\(metric.title) trend over \(sessions.count) sessions")
+        .accessibilityLabel("\(metric.title) trend over \(observations.count) recordings")
     }
 
     private func chartPoint(

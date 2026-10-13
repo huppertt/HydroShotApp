@@ -558,11 +558,17 @@ public enum NIRSQualityEstimator {
 public enum EEGQualityEstimator {
     /// Provisional corrected signed-24-bit thresholds measured on the Serenibrain device.
     /// These should be re-estimated across users and motion conditions before production lock-in.
+    /// Recent repeated 10-second checks on one stationary headset produced SDs from about
+    /// 2.5k to 7.5k raw units, so these values are not validated population cutoffs.
     static let excellentThresholdRawUnits = 500.0
-    static let poorThresholdRawUnits = 2_000.0
+    /// A full-window SD above this value is poor; the separate artifact and peak-to-peak
+    /// rules below can also reject a window whose SD is lower.
+    static let poorThresholdRawUnits = 3_500.0
     static let flatlineStdRawUnits = 10.0
     static let flatlinePeakToPeakRawUnits = 32.0
-    static let artifactStdRawUnits = 2_000.0
+    /// Keep the per-second variability gate aligned with the relaxed full-window SD cutoff,
+    /// otherwise sustained fair-level signal would still be rejected as artifact.
+    static let artifactStdRawUnits = 3_500.0
     static let artifactPeakToPeakRawUnits = 10_000.0
     static let artifactSubwindowSize = 250
     static let minimumCleanWindowFraction = 0.5
@@ -575,7 +581,7 @@ public enum EEGQualityEstimator {
         let artifactFraction = artifactFractionInWindow(samples)
         let level: SignalQualityLevel
         if flatline || artifactFraction > (1.0 - minimumCleanWindowFraction) ||
-            std >= poorThresholdRawUnits || p2p >= artifactPeakToPeakRawUnits {
+            std > poorThresholdRawUnits || p2p >= artifactPeakToPeakRawUnits {
             level = .poor
         } else if std < excellentThresholdRawUnits {
             level = .excellent
@@ -605,7 +611,7 @@ public enum EEGQualityEstimator {
             let std = standardDeviation(segment)
             let p2p = percentile(segment, 97.5) - percentile(segment, 2.5)
             if std < flatlineStdRawUnits || p2p < flatlinePeakToPeakRawUnits ||
-                std >= artifactStdRawUnits || p2p >= artifactPeakToPeakRawUnits {
+                std > artifactStdRawUnits || p2p >= artifactPeakToPeakRawUnits {
                 rejected += 1
             }
         }

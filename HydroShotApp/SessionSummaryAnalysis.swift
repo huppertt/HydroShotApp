@@ -105,31 +105,281 @@ enum SessionSummaryAnalyzer {
         duration: TimeInterval
     ) throws -> SessionSummaryMetrics {
         let isJSONFile = nirsURL.pathExtension.lowercased() == "json"
-        let nirsFileURL = device.usesMuseKit && !isJSONFile
-            ? nirsURL.appendingPathComponent("optics.csv")
-            : nirsURL
-        let nirsTable = try CSVTable.read(from: nirsFileURL)
+        let nirsTable: CSVTable?
         let eegTable: CSVTable?
-        if let eegURL {
-            let url = device.usesMuseKit && eegURL.pathExtension.lowercased() != "json"
-                ? eegURL.appendingPathComponent("eeg.csv")
-                : eegURL
-            eegTable = FileManager.default.fileExists(atPath: url.path)
-                ? try CSVTable.read(from: url, modality: .eeg)
-                : nil
+        if isJSONFile {
+            let recording = try RecordingDataFile.read(from: nirsURL)
+            if device.includesFNIRS, let nirs = recording.nirs {
+                nirsTable = Self.table(from: nirs)
+            } else {
+                nirsTable = nil
+            }
+            if device.includesEEG, let eegURL, eegURL.pathExtension.lowercased() != "json" {
+                eegTable = try CSVTable.read(from: eegURL, modality: .eeg)
+            } else {
+                if device.includesEEG, let eeg = recording.eeg {
+                    eegTable = Self.table(from: eeg)
+                } else {
+                    eegTable = nil
+                }
+            }
         } else {
-            eegTable = nil
+            if device.includesFNIRS {
+                let nirsFileURL = device.usesMuseKit
+                    ? nirsURL.appendingPathComponent("optics.csv")
+                    : nirsURL
+                nirsTable = try CSVTable.read(from: nirsFileURL)
+            } else {
+                nirsTable = nil
+            }
+            if device.includesEEG, let eegURL {
+                let url = device.usesMuseKit && eegURL.pathExtension.lowercased() != "json"
+                    ? eegURL.appendingPathComponent("eeg.csv")
+                    : eegURL
+                eegTable = FileManager.default.fileExists(atPath: url.path)
+                    ? try CSVTable.read(from: url, modality: .eeg)
+                    : nil
+            } else {
+                eegTable = nil
+            }
         }
         return try analyze(device: device, nirsTable: nirsTable, eegTable: eegTable, duration: duration)
     }
 
+    static func analyzeTask(
+        recording: RecordingDataFile,
+        device: CaptureDevice,
+        phases: [GoNoGoPhaseEvent],
+        recordingStartedAt: Date,
+        taskStartedAt: Date,
+        duration: TimeInterval
+    ) throws -> TaskGLMAnalysis {
+        let recordingStartOffset = taskStartedAt.timeIntervalSince(recordingStartedAt)
+        var fnirsSignals: [TaskGLMSignalSeries] = []
+        var shortSignals: [TaskGLMSignalSeries] = []
+        var eegSignals: [TaskGLMSignalSeries] = []
+
+        if device.includesFNIRS {
+            guard let recordingNIRS = recording.nirs else {
+                throw AnalysisError.invalidRecording("The selected task recorded no fNIRS samples.")
+            }
+            let table = Self.table(from: recordingNIRS)
+            let times = Self.timesRelativeToRecording(
+                recordingNIRS.timeSeconds,
+                recordingStart: recordingStartedAt
+            )
+            if device.usesMuseKit {
+                let calibration = MuseFNIRSCalibrationEstimator.evaluate(
+                    times: recordingNIRS.timeSeconds,
+                    columns: table.columns.mapValues { $0.map(Float.init) }
+                )
+                guard let calibration else {
+                    throw AnalysisError.invalidRecording("MUSE optics could not be converted into task hemoglobin time-courses.")
+                }
+                for channel in [MuseFNIRSChannel.leftLong, .rightLong, .leftShort, .rightShort] {
+                    guard let channelCalibration = calibration.channels[channel] else { continue }
+                    let hbo2 = Self.convertedHemoglobin(
+                        channelCalibration: channelCalibration,
+                        columns: table.columns,
+                        useHbo2: true
+                    )
+                    let hbr = Self.convertedHemoglobin(
+                        channelCalibration: channelCalibration,
+                        columns: table.columns,
+                        useHbo2: false
+                    )
+                    guard hbo2.count == times.count, hbr.count == times.count else { continue }
+                    let isShort = channel.isShort
+                    let region = channel.isLeft ? "left" : "right"
+                    let label = "\(region.capitalized) \(isShort ? "short" : "long")"
+                    let hboSignal = TaskGLMSignalSeries(
+                        channel: label,
+                        region: region,
+                        measure: "HbO2",
+                        times: times,
+                        values: hbo2,
+                        sampleRateHz: recordingNIRS.sampleRateHz
+                    )
+                    let hbrSignal = TaskGLMSignalSeries(
+                        channel: label,
+                        region: region,
+                        measure: "HbR",
+                        times: times,
+                        values: hbr,
+                        sampleRateHz: recordingNIRS.sampleRateHz
+                    )
+                    if isShort {
+                        shortSignals.append(hboSignal)
+                        shortSignals.append(hbrSignal)
+                    } else {
+                        fnirsSignals.append(hboSignal)
+                        fnirsSignals.append(hbrSignal)
+                    }
+                }
+            } else {
+                for region in ["left", "right"] {
+                    let channel = "\(region.capitalized) long"
+                    for measure in ["HbO2", "HbR"] {
+                        let column = "\(measure == "HbO2" ? "hbo" : "hbr")_\(region)"
+                        if let values = table.columns[column], values.count == times.count {
+                            fnirsSignals.append(
+                                TaskGLMSignalSeries(
+                                    channel: channel,
+                                    region: region,
+                                    measure: measure,
+                                    times: times,
+                                    values: values,
+                                    sampleRateHz: recordingNIRS.sampleRateHz
+                                )
+                            )
+                        }
+                    }
+                }
+                for measure in ["HbO2", "HbR"] {
+                    let column = measure == "HbO2" ? "hbo_short" : "hbr_short"
+                    if let values = table.columns[column], values.count == times.count {
+                        shortSignals.append(
+                            TaskGLMSignalSeries(
+                                channel: "Short",
+                                region: "both",
+                                measure: measure,
+                                times: times,
+                                values: values,
+                                sampleRateHz: recordingNIRS.sampleRateHz
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        if device.includesEEG {
+            guard let recordingEEG = recording.eeg else {
+                throw AnalysisError.invalidRecording("The selected task recorded no EEG samples.")
+            }
+            let table = Self.table(from: recordingEEG)
+            let times = Self.timesRelativeToRecording(
+                recordingEEG.timeSeconds,
+                recordingStart: recordingStartedAt
+            )
+            if device.usesMuseKit {
+                for channel in ["AF7", "AF8", "TP9", "TP10"] {
+                    let column = "EEG_\(channel)"
+                    guard let values = table.columns[column], values.count == times.count else { continue }
+                    eegSignals.append(
+                        TaskGLMSignalSeries(
+                            channel: channel,
+                            region: channel.hasSuffix("7") || channel == "TP9" ? "left" : "right",
+                            measure: "rawMuse",
+                            times: times,
+                            values: values,
+                            sampleRateHz: recordingEEG.sampleRateHz
+                        )
+                    )
+                }
+            } else if let values = table.columns["value"], values.count == times.count {
+                eegSignals.append(
+                    TaskGLMSignalSeries(
+                        channel: "EEG (forehead)",
+                        region: "forehead",
+                        measure: "rawSereniBrain",
+                        times: times,
+                        values: values,
+                        sampleRateHz: recordingEEG.sampleRateHz
+                    )
+                )
+            }
+        }
+
+        return try TaskGLMAnalyzer.analyze(
+            device: device,
+            phases: phases,
+            recordingStartOffset: recordingStartOffset,
+            duration: duration,
+            fnirsSignals: fnirsSignals,
+            shortSignals: shortSignals,
+            eegSignals: eegSignals
+        )
+    }
+
+    static func analyzeTaskRest(
+        recording: RecordingDataFile,
+        device: CaptureDevice,
+        phases: [GoNoGoPhaseEvent],
+        recordingStartedAt: Date,
+        taskStartedAt: Date,
+        duration: TimeInterval
+    ) throws -> SessionSummaryMetrics {
+        let restIntervals = phases
+            .filter { $0.phase.caseInsensitiveCompare("rest") == .orderedSame && $0.durationSeconds > 0 }
+            .map { ($0.startSeconds, $0.startSeconds + $0.durationSeconds) }
+        guard !restIntervals.isEmpty else {
+            throw AnalysisError.invalidRecording("The cognitive task did not contain any recorded baseline/rest periods.")
+        }
+
+        let recordingStartOffset = taskStartedAt.timeIntervalSince(recordingStartedAt)
+        func restTable(from signal: RecordingSignalData?) throws -> CSVTable? {
+            guard let signal else { return nil }
+            guard signal.sampleRateHz.isFinite, signal.sampleRateHz > 0,
+                  signal.timeSeconds.allSatisfy(\.isFinite),
+                  signal.columns.values.allSatisfy({ $0.count == signal.timeSeconds.count })
+            else {
+                throw AnalysisError.invalidRecording("The recorded samples could not be aligned to the task rest periods.")
+            }
+
+            let taskTimes = Self.timesRelativeToRecording(
+                signal.timeSeconds,
+                recordingStart: recordingStartedAt
+            )
+            let indices = taskTimes.indices.filter { index in
+                let taskTime = taskTimes[index] - recordingStartOffset
+                guard taskTime >= 0, taskTime <= duration else { return false }
+                return restIntervals.contains { taskTime >= $0.0 && taskTime < $0.1 }
+            }
+            guard !indices.isEmpty else { return nil }
+
+            var columns = signal.columns.mapValues { values in
+                indices.map { values[$0] }
+            }
+            columns["time"] = indices.indices.map { Double($0) / signal.sampleRateHz }
+            return CSVTable(columns: columns)
+        }
+
+        let nirsTable = try device.includesFNIRS ? restTable(from: recording.nirs) : nil
+        let eegTable = try device.includesEEG ? restTable(from: recording.eeg) : nil
+        let restDuration = restIntervals.reduce(0.0) { total, interval in
+            total + interval.1 - interval.0
+        }
+        guard restDuration > 0 else {
+            throw AnalysisError.invalidRecording("No samples overlapped the cognitive task baseline/rest periods.")
+        }
+
+        return try analyze(
+            device: device,
+            nirsTable: nirsTable,
+            eegTable: eegTable,
+            duration: restDuration
+        )
+    }
+
+    private static func timesRelativeToRecording(_ times: [Double], recordingStart: Date) -> [Double] {
+        guard times.first.map({ $0 > 1_000_000 }) == true else { return times }
+        let epoch = recordingStart.timeIntervalSince1970
+        return times.map { $0 - epoch }
+    }
+
     static func analyzeLive(
         device: CaptureDevice,
-        nirsColumns: [String: [Double]],
+        nirsColumns: [String: [Double]]?,
         eegColumns: [String: [Double]]?,
         duration: TimeInterval
     ) throws -> SessionSummaryMetrics {
-        let nirsTable = CSVTable(columns: nirsColumns)
+        let nirsTable: CSVTable?
+        if let nirsColumns {
+            nirsTable = CSVTable(columns: nirsColumns)
+        } else {
+            nirsTable = nil
+        }
         let eegTable: CSVTable?
         if let eegColumns {
             eegTable = CSVTable(columns: eegColumns)
@@ -141,7 +391,7 @@ enum SessionSummaryAnalyzer {
 
     private static func analyze(
         device: CaptureDevice,
-        nirsTable: CSVTable,
+        nirsTable: CSVTable?,
         eegTable: CSVTable?,
         duration: TimeInterval
     ) throws -> SessionSummaryMetrics {
@@ -149,16 +399,25 @@ enum SessionSummaryAnalyzer {
         let sampleRate: Double
         let optical: OpticalDataset
 
-        if device.usesMuseKit {
-            let museResult = try museSignals(from: nirsTable)
-            signals = museResult.signals
-            sampleRate = museResult.sampleRate
-            optical = museResult.optical
+        if device.includesFNIRS {
+            guard let nirsTable else {
+                throw AnalysisError.invalidRecording("The fNIRS recording is missing.")
+            }
+            if device.usesMuseKit {
+                let museResult = try museSignals(from: nirsTable)
+                signals = museResult.signals
+                sampleRate = museResult.sampleRate
+                optical = museResult.optical
+            } else {
+                let mendiResult = try mendiSignals(from: nirsTable, duration: duration)
+                signals = mendiResult.signals
+                sampleRate = mendiResult.sampleRate
+                optical = mendiResult.optical
+            }
         } else {
-            let mendiResult = try mendiSignals(from: nirsTable, duration: duration)
-            signals = mendiResult.signals
-            sampleRate = mendiResult.sampleRate
-            optical = mendiResult.optical
+            signals = []
+            sampleRate = 0
+            optical = OpticalDataset(intensity: [:])
         }
 
         let cardiac = signals.compactMap { estimateCardiac(from: $0, sampleRate: sampleRate) }
@@ -168,11 +427,14 @@ enum SessionSummaryAnalyzer {
         let flow = weightedMean(cardiac.map(\.flow), weights: weights)
         let pulseOxygen = pulseOxygenation(optical, sampleRate: sampleRate, device: device)
 
-        let calibration = try OpticalCalibrationStore.load(for: device)
+        let calibration = device.includesFNIRS ? try OpticalCalibrationStore.load(for: device) : nil
         let absoluteOxygen = calibration.flatMap { estimateAbsoluteOxygen(optical, calibration: $0, device: device) }
 
         var eegEstimate: EEGEstimate?
-        if let eegTable {
+        if device.includesEEG {
+            guard let eegTable else {
+                throw AnalysisError.invalidRecording("The EEG recording is missing.")
+            }
             let eeg = try eegSignals(from: eegTable, device: device)
             eegEstimate = estimateEEG(eeg)
         }
@@ -196,6 +458,9 @@ enum SessionSummaryAnalyzer {
         nirsURL: URL,
         duration: TimeInterval
     ) throws -> ProvisionalOpticalCalibration {
+        guard device.includesFNIRS else {
+            throw AnalysisError.calibrationUnavailable("Optical calibration requires fNIRS data.")
+        }
         guard duration >= 60 else {
             throw AnalysisError.calibrationUnavailable(
                 "Use a recording of at least 60 seconds for provisional optical calibration."
@@ -248,6 +513,12 @@ enum SessionSummaryAnalyzer {
     ) throws -> SessionSummaryMetrics {
         _ = try calibrateFromHeadRecording(device: device, nirsURL: nirsURL, duration: duration)
         return try analyze(device: device, nirsURL: nirsURL, eegURL: eegURL, duration: duration)
+    }
+
+    private static func table(from signal: RecordingSignalData) -> CSVTable {
+        var columns = signal.columns
+        columns["time"] = signal.timeSeconds
+        return CSVTable(columns: columns)
     }
 
     private static func mendiSignals(
@@ -849,7 +1120,10 @@ private struct CSVTable {
             let signal: RecordingSignalData
             switch modality {
             case .nirs:
-                signal = document.nirs
+                guard let nirs = document.nirs else {
+                    throw RecordingAnalysisError.invalidRecording("The JSON recording contains no fNIRS samples.")
+                }
+                signal = nirs
             case .eeg:
                 guard let eeg = document.eeg else {
                     throw RecordingAnalysisError.invalidRecording("The JSON recording contains no EEG samples.")

@@ -1,7 +1,8 @@
 import Foundation
 
 struct RecordingDataFile: Codable {
-    static let currentFormatVersion = 1
+    /// Increment when the on-disk recording contract changes incompatibly.
+    static let currentFormatVersion = 2
 
     let formatVersion: Int
     let sessionID: UUID
@@ -15,7 +16,7 @@ struct RecordingDataFile: Codable {
     let durationSeconds: Double
     let qualityPassed: Bool
     let qualityWarning: String
-    let nirs: RecordingSignalData
+    var nirs: RecordingSignalData?
     let eeg: RecordingSignalData?
     var summaryMetrics: SessionSummaryMetrics?
     var summaryError: String?
@@ -23,6 +24,8 @@ struct RecordingDataFile: Codable {
     var nBackTask: NBackTaskPerformance?
     var memoryTask: MemoryTaskPerformance?
     var trailMakingTask: TrailMakingTaskPerformance?
+    var taskGLMAnalysis: TaskGLMAnalysis?
+    var taskGLMAnalysisError: String?
 
     static func read(from url: URL) throws -> RecordingDataFile {
         let decoder = JSONDecoder()
@@ -48,12 +51,14 @@ struct RecordingDataFile: Codable {
         durationSeconds: Double,
         qualityPassed: Bool,
         qualityWarning: String,
-        nirs: RecordingSignalData,
+        nirs: RecordingSignalData?,
         eeg: RecordingSignalData?,
         cognitiveTask: CognitiveTaskPerformance? = nil,
         nBackTask: NBackTaskPerformance? = nil,
         memoryTask: MemoryTaskPerformance? = nil,
-        trailMakingTask: TrailMakingTaskPerformance? = nil
+        trailMakingTask: TrailMakingTaskPerformance? = nil,
+        taskGLMAnalysis: TaskGLMAnalysis? = nil,
+        taskGLMAnalysisError: String? = nil
     ) {
         formatVersion = Self.currentFormatVersion
         self.sessionID = sessionID
@@ -75,6 +80,8 @@ struct RecordingDataFile: Codable {
         self.nBackTask = nBackTask
         self.memoryTask = memoryTask
         self.trailMakingTask = trailMakingTask
+        self.taskGLMAnalysis = taskGLMAnalysis
+        self.taskGLMAnalysisError = taskGLMAnalysisError
     }
 }
 

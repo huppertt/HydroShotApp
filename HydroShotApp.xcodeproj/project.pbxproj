@@ -277,7 +277,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "Brain Viewer";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.healthcare-fitness";
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
-				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "HydroShot connects to Mendi, SereniBrain, and Muse devices to collect NIRS and EEG recordings.";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Brain Viewer connects to supported fNIRS and EEG devices to collect recordings.";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]" = YES;
@@ -322,7 +322,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "Brain Viewer";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.healthcare-fitness";
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
-				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "HydroShot connects to Mendi, SereniBrain, and Muse devices to collect NIRS and EEG recordings.";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Brain Viewer connects to supported fNIRS and EEG devices to collect recordings.";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]" = YES;

@@ -5,19 +5,24 @@ import MendiSereniBrainKit
 struct DeviceSelectionScreen: View {
     let profile: ParticipantProfile
     let onContinue: (CaptureDevice) -> Void
+    let onCognitiveTasksWithoutDevice: (ParticipantProfile) -> Void
 
     @ObservedObject private var mendi = MendiManager.shared
     @ObservedObject private var eeg = EEGManager.shared
     @ObservedObject private var muse = DeviceRuntime.muse
     @State private var selectedDevice: CaptureDevice?
 
+    private var effectiveSelectedDevice: CaptureDevice? {
+        selectedDevice ?? (availableDevices.count == 1 ? availableDevices.first : nil)
+    }
+
     private var canContinue: Bool {
-        guard let selectedDevice, availableDevices.contains(selectedDevice) else { return false }
-        if selectedDevice.usesMuseKit {
+        guard let device = effectiveSelectedDevice, availableDevices.contains(device) else { return false }
+        if device.usesMuseKit {
             return muse.connectedDeviceName != nil
         }
-        guard mendi.isConnected else { return false }
-        return !selectedDevice.includesEEG || eeg.isConnected
+        return (!device.includesFNIRS || mendi.isConnected) &&
+            (!device.includesEEG || eeg.isConnected)
     }
 
     private var availableDevices: [CaptureDevice] {
@@ -25,12 +30,16 @@ struct DeviceSelectionScreen: View {
         let hasSereniBrain = eeg.isDeviceInRange || eeg.isConnected
         var devices: [CaptureDevice] = []
         if hasMendi && hasSereniBrain {
+            devices.append(.mendiNIRS)
+            devices.append(.mendiEEG)
             devices.append(.mendiSereniBrain)
         } else if hasMendi {
             devices.append(.mendiNIRS)
+        } else if hasSereniBrain {
+            devices.append(.mendiEEG)
         }
         if !muse.discoveredDevices.isEmpty || muse.connectedDeviceName != nil {
-            devices.append(.muse)
+            devices.append(contentsOf: [.museFNIRS, .museEEG, .museFNIRSEEG])
         }
         return devices
     }
@@ -67,7 +76,7 @@ struct DeviceSelectionScreen: View {
                                     DeviceBatteryStatusView(device: device)
                                 }
                                 Spacer()
-                                if selectedDevice == device {
+                                if effectiveSelectedDevice == device {
                                     Image(systemName: "checkmark.circle.fill")
                                         .foregroundStyle(AppPalette.green)
                                 }
@@ -76,7 +85,7 @@ struct DeviceSelectionScreen: View {
                             .background(AppPalette.card)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 16)
-                                    .stroke(selectedDevice == device ? AppPalette.cyan : .clear, lineWidth: 2)
+                                    .stroke(effectiveSelectedDevice == device ? AppPalette.cyan : .clear, lineWidth: 2)
                             )
                             .clipShape(RoundedRectangle(cornerRadius: 16))
                         }
@@ -86,8 +95,8 @@ struct DeviceSelectionScreen: View {
                     connectionPanel
 
                     Button {
-                        guard let selectedDevice else { return }
-                        onContinue(selectedDevice)
+                        guard let device = effectiveSelectedDevice else { return }
+                        onContinue(device)
                     } label: {
                         Text("Start Session")
                             .font(.headline)
@@ -125,6 +134,16 @@ struct DeviceSelectionScreen: View {
                                     .padding()
                             }
                             .buttonStyle(PrimaryActionStyle())
+
+                            Button {
+                                onCognitiveTasksWithoutDevice(profile)
+                            } label: {
+                                Label("Cognitive Tasks (without device)", systemImage: "brain.head.profile")
+                                    .font(.headline)
+                                    .frame(maxWidth: .infinity)
+                                    .padding()
+                            }
+                            .buttonStyle(SecondaryActionStyle())
                         }
                         .padding()
                         .background(AppPalette.card, in: RoundedRectangle(cornerRadius: 18))
@@ -148,6 +167,11 @@ struct DeviceSelectionScreen: View {
         .task {
             muse.startScanning()
         }
+        .onChange(of: availableDevices) { _, devices in
+            if let selectedDevice, !devices.contains(selectedDevice) {
+                self.selectedDevice = nil
+            }
+        }
         .onDisappear {
             muse.stopScanning()
         }
@@ -158,15 +182,15 @@ struct DeviceSelectionScreen: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Connection status")
                 .font(.headline)
-            if selectedDevice?.usesMuseKit == true {
+            if effectiveSelectedDevice?.usesMuseKit == true {
                 statusRow(
-                    title: "Muse",
+                    title: "MUSE headset",
                     status: muse.connectionState.description,
                     connected: muse.connectedDeviceName != nil
                 )
                 if muse.connectedDeviceName == nil {
                     if muse.discoveredDevices.isEmpty {
-                        Text("Searching for Muse headsets…")
+                        Text("Searching for MUSE headsets…")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
@@ -200,14 +224,14 @@ struct DeviceSelectionScreen: View {
             } else {
                 if mendi.isDeviceInRange || mendi.isConnected {
                     statusRow(
-                        title: "Mendi NIRS",
+                        title: "fNIRS device",
                         status: mendi.connectionStatus,
                         connected: mendi.isConnected
                     )
                 }
                 if eeg.isDeviceInRange || eeg.isConnected {
                     statusRow(
-                        title: "SereniBrain EEG",
+                        title: "EEG device",
                         status: eeg.connectionStatus,
                         connected: eeg.isConnected
                     )
@@ -231,13 +255,16 @@ struct DeviceSelectionScreen: View {
         if bluetoothIsOff {
             return "Turn on Bluetooth in Settings to find nearby devices."
         }
-        guard let selectedDevice else { return "Choose a device to continue." }
+        guard let selectedDevice = effectiveSelectedDevice else { return "Choose a device to continue." }
         if selectedDevice.usesMuseKit {
-            return "Power on your Muse headset and connect to it above."
+            return "Power on your MUSE headset and connect to it above."
         }
-        return selectedDevice.includesEEG
-            ? "Power on both the Mendi and SereniBrain devices. Both must be connected."
-            : "Power on the Mendi device and keep it nearby."
+        if selectedDevice.includesFNIRS && selectedDevice.includesEEG {
+            return "Power on both the fNIRS and EEG devices. Both must be connected."
+        }
+        return selectedDevice.includesFNIRS
+            ? "Power on the fNIRS device and keep it nearby."
+            : "Power on the EEG device and keep it nearby."
     }
 
     private func rescanDevices() {
@@ -272,11 +299,10 @@ struct SignalQualityScreen: View {
     let onContinue: (Bool, String) -> Void
 
     @StateObject private var checker = SignalCheckController()
-    @State private var attempts = 0
 
     private var canStartCheck: Bool {
         if device.usesMuseKit { return DeviceRuntime.muse.connectedDeviceName != nil }
-        return MendiManager.shared.isConnected &&
+        return (!device.includesFNIRS || MendiManager.shared.isConnected) &&
             (!device.includesEEG || EEGManager.shared.isConnected)
     }
 
@@ -285,9 +311,9 @@ struct SignalQualityScreen: View {
             AppPalette.background.ignoresSafeArea()
             ScrollView {
                 VStack(spacing: 20) {
-                    Text("Check data quality")
+                    Text("Check \(device.subtitle) data quality")
                         .font(.largeTitle.bold())
-                    Text("Wear the headset comfortably and keep still while we check the sensor contact.")
+                    Text("Wear the selected device comfortably and keep still while we check the sensor contact.")
                         .multilineTextAlignment(.center)
                         .foregroundStyle(.secondary)
                     DeviceBatteryStatusView(device: device)
@@ -311,7 +337,7 @@ struct SignalQualityScreen: View {
                     } else if let result = checker.result {
                         qualityResult(result)
                     } else {
-                        Text("This check takes 10 seconds. We’ll check sensor contact and signal quality before your session.")
+                        Text("This check takes 10 seconds. We’ll check the selected \(device.subtitle) signal before your session.")
                             .font(.subheadline)
                             .multilineTextAlignment(.center)
                             .foregroundStyle(.secondary)
@@ -329,7 +355,6 @@ struct SignalQualityScreen: View {
                             .foregroundStyle(.secondary)
                     } else if checker.result == nil {
                         Button {
-                            attempts = 1
                             checker.start(device: device)
                         } label: {
                             Label("Start 10-second check", systemImage: "waveform.path.ecg")
@@ -375,6 +400,13 @@ struct SignalQualityScreen: View {
                 .font(.caption)
             }
 
+            if let diagnostics = result.eegStreamDiagnostics {
+                Text(diagnostics.summary)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             if result.passed {
                 Button {
                     onContinue(true, "")
@@ -386,19 +418,8 @@ struct SignalQualityScreen: View {
                 }
                 .buttonStyle(PrimaryActionStyle())
             } else {
-                Button {
-                    attempts += 1
-                    checker.start(device: device)
-                } label: {
-                    Text(attempts < 2 ? "Try again (\(2 - attempts) remaining)" : "Retry data check")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding()
-                }
-                .buttonStyle(SecondaryActionStyle())
-                if attempts >= 2 {
-                    VStack(spacing: 10) {
-                    Label("Signal quality did not pass after two checks.", systemImage: "exclamationmark.triangle.fill")
+                VStack(spacing: 10) {
+                    Label("Signal quality is below target.", systemImage: "exclamationmark.triangle.fill")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(AppPalette.warning)
                         .multilineTextAlignment(.center)
@@ -415,9 +436,18 @@ struct SignalQualityScreen: View {
                             .padding()
                     }
                     .buttonStyle(PrimaryActionStyle())
-                    }
                 }
             }
+
+            Button {
+                checker.start(device: device)
+            } label: {
+                Text("Repeat 10-second check")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding()
+            }
+            .buttonStyle(SecondaryActionStyle())
         }
         .padding()
         .background(AppPalette.card)
@@ -436,10 +466,15 @@ struct DeviceBatteryStatusView: View {
         VStack(alignment: .leading, spacing: 3) {
             if device.usesMuseKit {
                 batteryRow(connected: muse.connectedDeviceName != nil, percent: muse.batteryPercent.map(Int.init))
-            } else if device.includesEEG {
+            } else if device == .mendiSereniBrain {
                 batteryRow(connected: eeg.isConnected, percent: eeg.batteryPercent)
             } else {
-                batteryRow(connected: mendi.isConnected, percent: mendi.batteryPercent)
+                if device.includesFNIRS {
+                    batteryRow(connected: mendi.isConnected, percent: mendi.batteryPercent)
+                }
+                if device.includesEEG {
+                    batteryRow(connected: eeg.isConnected, percent: eeg.batteryPercent)
+                }
             }
         }
         .font(.caption2)
@@ -494,7 +529,9 @@ private struct SignalHeadGraphic: View {
     }
 
     private var sensorColors: [Color] {
-        let expectedCount = device.usesMuseKit ? 8 : (device.includesEEG ? 4 : 3)
+        let expectedCount = device.usesMuseKit
+            ? (device.includesFNIRS ? 8 : 4) + (device.includesEEG ? 4 : 0)
+            : (device.includesFNIRS ? 3 : 0) + (device.includesEEG ? 1 : 0)
         guard let result else { return Array(repeating: Color.gray.opacity(0.7), count: expectedCount) }
         let fallback = result.passed ? AppPalette.green : AppPalette.warning
         let measured = result.channels.map { $0.passed ? AppPalette.green : AppPalette.warning }
@@ -537,7 +574,7 @@ struct SessionModeScreen: View {
                     VStack(alignment: .leading, spacing: 9) {
                         Label("Quick 2-minute session", systemImage: "timer")
                             .font(.title3.bold())
-                        Text("Record two minutes of NIRS\(device.includesEEG ? " and EEG" : "") data.")
+                        Text("Record two minutes of \(device.subtitle) data.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -570,7 +607,7 @@ struct SessionModeScreen: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
                 }
-                .buttonStyle(SecondaryActionStyle())
+                .buttonStyle(PrimaryActionStyle())
 
                 Spacer()
             }
