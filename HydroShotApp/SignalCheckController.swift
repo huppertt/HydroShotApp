@@ -74,6 +74,41 @@ final class SignalCheckController: ObservableObject {
                             )
                         })
                     }
+                    if device.includesFNIRS && device.includesEEG {
+                        // Only the feedback is grouped; acquisition, analysis, and the
+                        // overall quality gate still use every original channel.
+                        channels = [
+                            Self.museFeedback(
+                                name: "Left EEG (TP9)",
+                                contacts: [report?.eeg.quality(for: .tp9)?.isGood]
+                            ),
+                            Self.museFeedback(
+                                name: "Left fNIRS (short + long)",
+                                contacts: [
+                                    report?.fnirs?.quality(for: .leftShort)?.isGood,
+                                    report?.fnirs?.quality(for: .leftLong)?.isGood
+                                ]
+                            ),
+                            Self.museFeedback(
+                                name: "Forehead EEG (AF7 + AF8)",
+                                contacts: [
+                                    report?.eeg.quality(for: .af7)?.isGood,
+                                    report?.eeg.quality(for: .af8)?.isGood
+                                ]
+                            ),
+                            Self.museFeedback(
+                                name: "Right fNIRS (short + long)",
+                                contacts: [
+                                    report?.fnirs?.quality(for: .rightShort)?.isGood,
+                                    report?.fnirs?.quality(for: .rightLong)?.isGood
+                                ]
+                            ),
+                            Self.museFeedback(
+                                name: "Right EEG (TP10)",
+                                contacts: [report?.eeg.quality(for: .tp10)?.isGood]
+                            )
+                        ]
+                    }
                     let eegReport = report?.eeg
                     let selectedReportPassed =
                         (!device.includesFNIRS || (report?.fnirs?.allGood == true)) &&
@@ -81,6 +116,8 @@ final class SignalCheckController: ObservableObject {
                          (device.includesEEG && eegReport?.isPlaceholder == false && eegReport?.passed == true))
                     let summary = report == nil
                         ? "The MUSE signal quality check did not return a complete report."
+                        : report?.eeg.isLikelyUpsideDown == true
+                            ? "The MUSE headband appears upside down. Check its orientation and try again."
                         : selectedReportPassed
                             ? "\(device.subtitle) signal quality looks good. You can continue."
                             : "One or more selected sensors need adjustment."
@@ -244,6 +281,15 @@ final class SignalCheckController: ObservableObject {
 
     private func record(_ result: SignalCheckResult) {
         self.result = result
+    }
+
+    private static func museFeedback(
+        name: String,
+        contacts: [Bool?]
+    ) -> (name: String, result: String, passed: Bool) {
+        let complete = !contacts.isEmpty && contacts.allSatisfy { $0 != nil }
+        let passed = complete && contacts.allSatisfy { $0 == true }
+        return (name, complete ? (passed ? "Good contact" : "Adjust this area") : "No usable signal", passed)
     }
 
     private static func baseline(_ manager: MendiManager) -> [Double]? {

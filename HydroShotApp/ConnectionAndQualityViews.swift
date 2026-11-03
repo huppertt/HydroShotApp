@@ -39,7 +39,9 @@ struct DeviceSelectionScreen: View {
             devices.append(.mendiEEG)
         }
         if !muse.discoveredDevices.isEmpty || muse.connectedDeviceName != nil {
-            devices.append(contentsOf: [.museFNIRS, .museEEG, .museFNIRSEEG])
+            // MuseKit's supported backend is Athena; legacy single-modality cases remain
+            // decodable for existing recordings but are not new connection choices.
+            devices.append(.museFNIRSEEG)
         }
         return devices
     }
@@ -512,12 +514,19 @@ private struct SignalHeadGraphic: View {
                 .resizable()
                 .scaledToFit()
                 .frame(width: 260, height: 260)
-            HStack(spacing: device.usesMuseKit ? 7 : 18) {
-                ForEach(Array(sensorColors.enumerated()), id: \.offset) { _, color in
-                    RoundedRectangle(cornerRadius: 5)
-                        .fill(isChecking ? Color.gray : color)
-                        .frame(width: device.usesMuseKit ? 20 : 30, height: 32)
-                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(.black.opacity(0.5)))
+            HStack(spacing: isCombinedMuse ? 8 : device.usesMuseKit ? 7 : 18) {
+                ForEach(Array(sensorColors.enumerated()), id: \.offset) { offset, color in
+                    VStack(spacing: 3) {
+                        RoundedRectangle(cornerRadius: 5)
+                            .fill(isChecking ? Color.gray : color)
+                            .frame(width: device.usesMuseKit && !isCombinedMuse ? 20 : 30, height: 32)
+                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(.black.opacity(0.5)))
+                        if isCombinedMuse {
+                            Text(["L EEG", "L NIRS", "Front", "R NIRS", "R EEG"][offset])
+                                .font(.system(size: 7, weight: .semibold))
+                                .foregroundStyle(.black)
+                        }
+                    }
                 }
             }
             .padding(.horizontal, 14)
@@ -528,9 +537,13 @@ private struct SignalHeadGraphic: View {
         .accessibilityLabel("Headband sensor contact illustration")
     }
 
+    private var isCombinedMuse: Bool {
+        device.usesMuseKit && device.includesFNIRS && device.includesEEG
+    }
+
     private var sensorColors: [Color] {
-        let expectedCount = device.usesMuseKit
-            ? (device.includesFNIRS ? 8 : 4) + (device.includesEEG ? 4 : 0)
+        let expectedCount = isCombinedMuse ? 5 : device.usesMuseKit
+            ? (device.includesFNIRS ? 4 : 0) + (device.includesEEG ? 4 : 0)
             : (device.includesFNIRS ? 3 : 0) + (device.includesEEG ? 1 : 0)
         guard let result else { return Array(repeating: Color.gray.opacity(0.7), count: expectedCount) }
         let fallback = result.passed ? AppPalette.green : AppPalette.warning

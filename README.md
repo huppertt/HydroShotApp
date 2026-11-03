@@ -46,6 +46,31 @@ provided by the local MuseKit package referenced by the Xcode project.
 6. Review screens load recordings for the selected profile and present summary metrics,
    cognitive-task trends/details, and available brain-activity results.
 
+## Muse Athena connection and contact feedback
+
+The MuseKit backend targets Muse Athena and offers only combined fNIRS + EEG for new
+connections. Single-modality Muse enum values remain supported when reading older recordings.
+The quality graphic and feedback list summarize five areas in subject-left-to-right order:
+
+- Left EEG: TP9.
+- Left fNIRS: both left short- and long-separation contacts.
+- Forehead EEG: AF7 and AF8 (FPZ is the reference, not a separately graded channel).
+- Right fNIRS: both right short- and long-separation contacts.
+- Right EEG: TP10.
+
+A grouped area passes only when every required contact in it has a passing result.
+Missing measurements are reported as unavailable. Grouping is display-only: recorded
+samples, per-channel quality estimation, and the overall quality gate are unchanged.
+
+Battery handling resides in the shared local MuseKit dependency. It reads standard BLE
+Battery Level (`180F` / `2A19`) when exposed, Muse control-channel status (`"bp"` already in
+percent), and streamed battery packets (little-endian state of charge divided by 256,
+also already in percent). The worn Athena tested on November 3, 2026 exposed service
+`FE8D`, not `180F`; its control replies supplied a live battery percentage. Battery
+readings are cleared when connecting/disconnecting so a previous headset's level is not
+reused. The shared MuseKit source changes must accompany this app when moving it to
+another checkout or machine.
+
 ## Task activity analysis
 
 `SessionSummaryAnalysis` aligns recorded samples and task phase events. `TaskGLMAnalysis`
