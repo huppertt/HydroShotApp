@@ -22,6 +22,7 @@ public final class MendiManager: NSObject, ObservableObject, CBCentralManagerDel
     @Published public var isBluetoothOn = false
     @Published public var connectionStatus = "Disconnected"
     @Published public private(set) var batteryPercent: Int?
+    @Published public private(set) var batteryStatus: MendiBatteryStatus?
     @Published public private(set) var isDeviceInRange = false
     @Published public var data =
            Array(repeating: [Double](), count: 15)
@@ -78,6 +79,8 @@ public final class MendiManager: NSObject, ObservableObject, CBCentralManagerDel
     let dataUUID = CBUUID(string: "FC3EABB1-C6C4-49E6-922A-6E551C455AF5")
     let commandUUID = CBUUID(string: "FC3EABB2-C6C4-49E6-922A-6E551C455AF5")
     private let batteryLevelUUID = CBUUID(string: "2A19")
+    private let batteryADCUUID = CBUUID(string: "FC3EABB4-C6C4-49E6-922A-6E551C455AF5")
+    private var hasStandardBatteryReading = false
 
     let startCommand = Data([
         0x10,0x1e,0x1d,0x00,0x01,0x00,0x00
@@ -175,6 +178,9 @@ public final class MendiManager: NSObject, ObservableObject, CBCentralManagerDel
     
     // 6. Handle successful connection
     public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        batteryPercent = nil
+        batteryStatus = nil
+        hasStandardBatteryReading = false
         connectionStatus = "Connected"
         print("Successfully connected!")
         deviceInfo = "fNIRS connected"
@@ -197,6 +203,8 @@ public final class MendiManager: NSObject, ObservableObject, CBCentralManagerDel
         self.dataCharacteristic = nil
         self.commandCharacteristic = nil
         batteryPercent = nil
+        batteryStatus = nil
+        hasStandardBatteryReading = false
         isConnected = false
         deviceInfo = "Not connected"
         // A dropped link means the next connection starts from scratch: the headset may have
@@ -244,6 +252,8 @@ public final class MendiManager: NSObject, ObservableObject, CBCentralManagerDel
         self.dataCharacteristic = nil
         self.commandCharacteristic = nil
         self.batteryPercent = nil
+        batteryStatus = nil
+        hasStandardBatteryReading = false
         isConnected = false
         deviceInfo = "Not connected"
         clearSessionBaseline()
@@ -267,6 +277,8 @@ public final class MendiManager: NSObject, ObservableObject, CBCentralManagerDel
         dataCharacteristic = nil
         commandCharacteristic = nil
         batteryPercent = nil
+        batteryStatus = nil
+        hasStandardBatteryReading = false
         isConnected = false
         deviceInfo = "Not connected"
         connectionStatus = "Scanning..."
@@ -276,6 +288,10 @@ public final class MendiManager: NSObject, ObservableObject, CBCentralManagerDel
     
     // 10. Handle service discovery (CBPeripheralDelegate)
     public func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        if let error {
+            print("Mendi service discovery failed: \(error.localizedDescription)")
+            return
+        }
         guard let services = peripheral.services else { return }
         for service in services {
             print("Discovered service: \(service.uuid)")
@@ -290,6 +306,10 @@ public final class MendiManager: NSObject, ObservableObject, CBCentralManagerDel
                         didDiscoverCharacteristicsFor service: CBService,
                         error: Error?) {
 
+            if let error {
+                print("Mendi characteristic discovery failed: \(error.localizedDescription)")
+                return
+            }
             guard let chars = service.characteristics else { return }
 
             for c in chars {
@@ -302,9 +322,11 @@ public final class MendiManager: NSObject, ObservableObject, CBCentralManagerDel
                     commandCharacteristic = c
                 }
 
-                if c.uuid == batteryLevelUUID {
-                    peripheral.readValue(for: c)
-                    if c.properties.contains(.notify) {
+                if c.uuid == batteryLevelUUID || c.uuid == batteryADCUUID {
+                    if c.properties.contains(.read) {
+                        peripheral.readValue(for: c)
+                    }
+                    if c.properties.contains(.notify) || c.properties.contains(.indicate) {
                         peripheral.setNotifyValue(true, for: c)
                     }
                 }
@@ -314,9 +336,31 @@ public final class MendiManager: NSObject, ObservableObject, CBCentralManagerDel
                         didUpdateValueFor characteristic: CBCharacteristic,
                         error: Error?) {
 
-            if characteristic.uuid == batteryLevelUUID {
-                guard error == nil, let byte = characteristic.value?.first else { return }
-                batteryPercent = min(Int(byte), 100)
+            if characteristic.uuid == batteryLevelUUID || characteristic.uuid == batteryADCUUID {
+                if let error {
+                    print("Mendi battery read failed: \(error.localizedDescription)")
+                    return
+                }
+                guard let packet = characteristic.value else {
+                    print("Mendi battery read returned no data")
+                    return
+                }
+                if characteristic.uuid == batteryLevelUUID {
+                    guard packet.count == 1, let byte = packet.first, byte <= 100 else {
+                        print("Mendi standard battery level is invalid")
+                        return
+                    }
+                    hasStandardBatteryReading = true
+                    batteryPercent = Int(byte)
+                } else {
+                    do {
+                        let status = try MendiBatteryStatus(decoding: packet)
+                        batteryStatus = status
+                        if !hasStandardBatteryReading { batteryPercent = status.percent }
+                    } catch {
+                        print("Mendi battery ADC packet is invalid: \(error)")
+                    }
+                }
                 return
             }
 
@@ -327,6 +371,12 @@ public final class MendiManager: NSObject, ObservableObject, CBCentralManagerDel
 
             decodePacket(packet)
         }
+
+    public func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        if let error, characteristic.uuid == batteryLevelUUID || characteristic.uuid == batteryADCUUID {
+            print("Mendi battery notification subscription failed: \(error.localizedDescription)")
+        }
+    }
     func decodePacket(_ packet: Data) {
 
         // Replace this with your protobuf decoder

@@ -20,6 +20,14 @@ The managers start scanning when their CoreBluetooth central managers become pow
 and the session baseline. `EEGManager` publishes SereniBrain EEG/accelerometer samples, battery,
 and connection status. Call `startCollection()` and `stopCollection()` around an acquisition.
 
+Mendi battery monitoring reads/notifies standard Battery Level (`2A19`) when available,
+or its vendor ADC characteristic (`FC3EABB4-C6C4-49E6-922A-6E551C455AF5`).
+`batteryStatus` exposes ADC millivolts, charging, and USB status. The voltage gauge maps
+3,600–4,100 mV linearly to 0–100%, rounded and bounded, matching the publicly documented
+[Mendi app conversion](https://docs.rs/mendi/latest/mendi/types/struct.BatteryReading.html#method.percentage).
+A valid standard percentage takes priority over this voltage-derived estimate.
+Battery state is cleared on disconnect/reconnect. Monitoring is independent of acquisition.
+
 `NIRSQualityEstimator` and `EEGQualityEstimator` expose the existing Mendi/SereniBrain
 10-second signal-quality criteria. Bluetooth permission text must be supplied by the consuming
 app's Info.plist.

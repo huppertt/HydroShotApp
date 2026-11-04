@@ -501,7 +501,8 @@ final class QuickSessionController: ObservableObject {
                     completedAt: completedAt,
                     duration: actualDuration,
                     qualityPassed: qualityPassed,
-                    qualityWarning: qualityWarning
+                    qualityWarning: qualityWarning,
+                    recordingKind: taskTiming == nil ? .quick : .cognitive
                 )
                 nirsPath = fileURL.path
                 if device.includesEEG { eegPath = fileURL.path }
@@ -523,7 +524,8 @@ final class QuickSessionController: ObservableObject {
                     completedAt: completedAt,
                     duration: actualDuration,
                     qualityPassed: qualityPassed,
-                    qualityWarning: qualityWarning
+                    qualityWarning: qualityWarning,
+                    recordingKind: taskTiming == nil ? .quick : .cognitive
                 )
                 nirsPath = fileURL.path
                 if device.includesEEG { eegPath = fileURL.path }
@@ -627,6 +629,7 @@ final class QuickSessionController: ObservableObject {
                 durationSeconds: actualDuration,
                 qualityPassed: qualityPassed,
                 qualityWarning: qualityWarning,
+                recordingKind: taskTiming == nil ? .quick : .cognitive,
                 nirsFilePath: device.includesFNIRS ? nirsPath : nil,
                 eegFilePath: eegPath,
                 summaryMetricsJSON: summaryMetricsJSON,
@@ -696,7 +699,8 @@ final class QuickSessionController: ObservableObject {
         completedAt: Date,
         duration: TimeInterval,
         qualityPassed: Bool,
-        qualityWarning: String
+        qualityWarning: String,
+        recordingKind: RecordingKind
     ) throws -> URL {
         let mendi = MendiManager.shared
         let headers = [
@@ -761,7 +765,8 @@ final class QuickSessionController: ObservableObject {
             qualityPassed: qualityPassed,
             qualityWarning: qualityWarning,
             nirs: nirs,
-            eeg: eeg
+            eeg: eeg,
+            recordingKind: recordingKind
         )
         return try saveRecordingFile(
             recording,
@@ -782,7 +787,8 @@ final class QuickSessionController: ObservableObject {
         completedAt: Date,
         duration: TimeInterval,
         qualityPassed: Bool,
-        qualityWarning: String
+        qualityWarning: String,
+        recordingKind: RecordingKind
     ) throws -> URL {
         let nirs: RecordingSignalData?
         if device.includesFNIRS {
@@ -837,7 +843,8 @@ final class QuickSessionController: ObservableObject {
             qualityPassed: qualityPassed,
             qualityWarning: qualityWarning,
             nirs: nirs,
-            eeg: eeg
+            eeg: eeg,
+            recordingKind: recordingKind
         )
         return try saveRecordingFile(
             recording,

@@ -89,6 +89,7 @@ func saveCognitiveOnlySession<T: Encodable>(
         durationSeconds: durationSeconds,
         qualityPassed: true,
         qualityWarning: "Cognitive task completed without a device.",
+        recordingKind: .cognitive,
         cognitiveTaskJSON: taskKind == .goNoGo ? json : nil,
         nBackTaskJSON: taskKind == .nBack ? json : nil,
         memoryTaskJSON: taskKind == .memory ? json : nil,
@@ -162,6 +163,7 @@ final class RecordingSession {
     var trailMakingTaskJSON: String?
     var taskGLMAnalysisJSON: String?
     var taskGLMAnalysisError: String?
+    var recordingKindRawValue: String?
 
     init(
         id: UUID = UUID(),
@@ -172,6 +174,7 @@ final class RecordingSession {
         durationSeconds: Double,
         qualityPassed: Bool,
         qualityWarning: String,
+        recordingKind: RecordingKind? = nil,
         nirsFilePath: String? = nil,
         eegFilePath: String? = nil,
         summaryMetricsJSON: String? = nil,
@@ -191,6 +194,7 @@ final class RecordingSession {
         self.durationSeconds = durationSeconds
         self.qualityPassed = qualityPassed
         self.qualityWarning = qualityWarning
+        recordingKindRawValue = recordingKind?.rawValue
         self.nirsFilePath = nirsFilePath
         self.eegFilePath = eegFilePath
         self.summaryMetricsJSON = summaryMetricsJSON
@@ -207,11 +211,42 @@ final class RecordingSession {
         CaptureDevice(rawValue: deviceRawValue) ?? .mendiNIRS
     }
 
+    var recordingClassification: (kind: RecordingKind?, estimated: Bool) {
+        if let recordingKindRawValue, let kind = RecordingKind(rawValue: recordingKindRawValue) {
+            return (kind, false)
+        }
+        if device == .cognitiveOnly || cognitiveTaskJSON != nil || nBackTaskJSON != nil
+            || memoryTaskJSON != nil || trailMakingTaskJSON != nil {
+            return (.cognitive, false)
+        }
+        guard durationSeconds.isFinite, durationSeconds > 0 else { return (nil, true) }
+        // Older live recordings can also last two minutes. This is explicitly an
+        // estimate, with a five-second allowance for capture/timer scheduling.
+        return ((115...125).contains(durationSeconds) ? .quick : .live, true)
+    }
+
+    @MainActor var eegUnavailableMessage: String? {
+        guard device.includesEEG else { return "EEG was not collected." }
+        if summaryMetrics?.alphaBetaRatio != nil { return nil }
+        if eegFilePath == nil { return "No EEG samples were recorded." }
+        if let fraction = summaryMetrics?.eegArtifactFraction, fraction > 0.5 {
+            return "EEG signal did not pass quality checks."
+        }
+        if summaryError != nil {
+            return "EEG summary is unavailable because recording analysis could not be completed."
+        }
+        if let metrics = summaryMetrics,
+           metrics.alphaToDeltaRatio != nil || metrics.betaToDeltaRatio != nil {
+            return "EEG alpha / beta ratio could not be calculated."
+        }
+        return "EEG signal did not provide enough valid data to pass analysis quality checks."
+    }
+
     @MainActor var summaryMetrics: SessionSummaryMetrics? {
         guard let summaryMetricsJSON,
               let data = summaryMetricsJSON.data(using: .utf8)
         else { return nil }
-        return try? JSONDecoder().decode(SessionSummaryMetrics.self, from: data)
+        return try? JSONDecoder().decode(SessionSummaryMetrics.self, from: data).usingCurrentFlowScale(for: device)
     }
 
     @MainActor var cognitiveTask: CognitiveTaskPerformance? {

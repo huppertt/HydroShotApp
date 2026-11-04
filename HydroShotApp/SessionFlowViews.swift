@@ -94,6 +94,7 @@ struct DrinkProfileSelectionScreen: View {
             AppPalette.background.ignoresSafeArea()
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    BrainWaveDrinkBranding()
                     Text("Who had a drink?")
                         .font(.largeTitle.bold())
                     Text("Choose the profile to add this drink to.")
@@ -103,7 +104,7 @@ struct DrinkProfileSelectionScreen: View {
                             onSelect(profile)
                         } label: {
                             HStack {
-                                Text(profile.name).font(.headline)
+                                ProfileNameLabel(name: profile.name, profileID: profile.id).font(.headline)
                                 Spacer()
                                 Image(systemName: "chevron.right")
                                     .foregroundStyle(.secondary)
@@ -196,9 +197,9 @@ struct DrinkLogScreen: View {
         ZStack {
             AppPalette.background.ignoresSafeArea()
             VStack(spacing: 18) {
-                Text("Log Brain Wave drink")
+                Text("Log Brain Wave Drink")
                     .font(.largeTitle.bold())
-                Text("Profile: \(profile.name)")
+                ProfileNameLabel(name: profile.name, profileID: profile.id, prefix: "Profile: ")
                     .font(.headline)
                     .foregroundStyle(AppPalette.cyan)
                 Text("Select the approximate time you had Brain Wave.")
@@ -342,9 +343,9 @@ struct SessionReviewSelectionScreen: View {
             AppPalette.background.ignoresSafeArea()
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("Choose a session")
+                    Text("Choose a day")
                         .font(.largeTitle.bold())
-                    Text("Select a session to see its trend dashboard.")
+                    Text("Select a day's session to view daily trends across its scans.")
                         .foregroundStyle(.secondary)
                     ForEach(entries) { entry in
                         Button {
@@ -380,7 +381,7 @@ struct SessionReviewSelectionScreen: View {
                 .frame(maxWidth: .infinity)
             }
         }
-        .navigationTitle("Sessions")
+        .navigationTitle("Daily Trends")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

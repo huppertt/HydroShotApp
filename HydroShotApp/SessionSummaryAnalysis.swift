@@ -2,7 +2,7 @@ import Foundation
 import MuseKit
 
 struct SessionSummaryMetrics: Codable {
-    static let currentSchemaVersion = 1
+    static let currentSchemaVersion = 5
 
     let schemaVersion: Int
     let heartRateBPM: Double?
@@ -15,6 +15,7 @@ struct SessionSummaryMetrics: Codable {
     let alphaToDeltaRatio: Double?
     let betaToDeltaRatio: Double?
     let eegArtifactFraction: Double?
+    let opticalCalibration: ProvisionalOpticalCalibration?
 
     init(
         heartRateBPM: Double? = nil,
@@ -26,7 +27,8 @@ struct SessionSummaryMetrics: Codable {
         hbrMicromolar: Double? = nil,
         alphaToDeltaRatio: Double? = nil,
         betaToDeltaRatio: Double? = nil,
-        eegArtifactFraction: Double? = nil
+        eegArtifactFraction: Double? = nil,
+        opticalCalibration: ProvisionalOpticalCalibration? = nil
     ) {
         schemaVersion = Self.currentSchemaVersion
         self.heartRateBPM = heartRateBPM
@@ -39,6 +41,48 @@ struct SessionSummaryMetrics: Codable {
         self.alphaToDeltaRatio = alphaToDeltaRatio
         self.betaToDeltaRatio = betaToDeltaRatio
         self.eegArtifactFraction = eegArtifactFraction
+        self.opticalCalibration = opticalCalibration
+    }
+
+    /// Matches the mean and sample variance of 20 thirty-second windows per device.
+    /// The offset changes the arbitrary zero and percentage changes, not raw perfusion.
+    static let museFlowScale = 1_444_926.1583620273
+    static let museFlowOffset = 2.8257983396220046
+
+    static func normalizedMuseFlow(_ rawFlow: Double) -> Double {
+        rawFlow * museFlowScale + museFlowOffset
+    }
+
+    static func flowOnOriginalMuseDisplayScale(_ normalizedFlow: Double) -> Double {
+        (normalizedFlow - museFlowOffset) / (museFlowScale / 1_000_000)
+    }
+
+    func usingCurrentFlowScale(for device: CaptureDevice) -> SessionSummaryMetrics {
+        guard schemaVersion < Self.currentSchemaVersion, device.usesMuseKit else { return self }
+        let previousScale: Double
+        switch schemaVersion {
+        case 1: previousScale = 1
+        case 2: previousScale = 10_000_000
+        case 3: previousScale = 1_000_000
+        case 4: previousScale = 4_097_120.1730943574
+        default: return self
+        }
+        return SessionSummaryMetrics(
+            heartRateBPM: heartRateBPM, hrvRMSSDMilliseconds: hrvRMSSDMilliseconds,
+            bloodOxygenSaturationPercent: bloodOxygenSaturationPercent,
+            tissueOxygenSaturationPercent: tissueOxygenSaturationPercent,
+            cerebralBloodFlowAU: cerebralBloodFlowAU.map { Self.normalizedMuseFlow($0 / previousScale) },
+            hbo2Micromolar: hbo2Micromolar, hbrMicromolar: hbrMicromolar,
+            alphaToDeltaRatio: alphaToDeltaRatio, betaToDeltaRatio: betaToDeltaRatio,
+            eegArtifactFraction: eegArtifactFraction, opticalCalibration: opticalCalibration
+        )
+    }
+
+    var alphaBetaRatio: Double? {
+        guard let alphaToDeltaRatio, let betaToDeltaRatio,
+              alphaToDeltaRatio.isFinite, betaToDeltaRatio.isFinite, betaToDeltaRatio > 0
+        else { return nil }
+        return alphaToDeltaRatio / betaToDeltaRatio
     }
 }
 
@@ -47,6 +91,7 @@ struct ProvisionalOpticalCalibration: Codable {
     let calibratedAt: Date
     let assumedHbO2Micromolar: Double
     let assumedHbRMicromolar: Double
+    var identifier: String? = nil
 
     func scattering(for wavelength: Int) -> Double? {
         scatteringByWavelength[String(wavelength)]
@@ -389,6 +434,41 @@ enum SessionSummaryAnalyzer {
         return try analyze(device: device, nirsTable: nirsTable, eegTable: eegTable, duration: duration)
     }
 
+    /// Uses the same pulse-flow estimator as scan summaries, independently for each long channel.
+    /// Missing regional data is not replaced with the whole-head average.
+    static func liveRegionalFlow(
+        device: CaptureDevice,
+        columns: [String: [Double]],
+        duration: TimeInterval
+    ) throws -> (left: Double?, right: Double?) {
+        let table = CSVTable(columns: columns)
+        if device.usesMuseKit {
+            guard let times = columns["time"],
+                  let calibration = MuseFNIRSCalibrationEstimator.evaluate(
+                    times: times, columns: columns.mapValues { $0.map(Float.init) }
+                  ),
+                  let first = times.first, let last = times.last, last > first
+            else { return (nil, nil) }
+            let rate = Double(times.count - 1) / (last - first)
+            func flow(_ channel: MuseFNIRSChannel) -> Double? {
+                guard let coefficients = calibration.channels[channel] else { return nil }
+                return estimateCardiac(
+                    from: ChannelSignals(
+                        hbo2: convertedHemoglobin(channelCalibration: coefficients, columns: columns, useHbo2: true),
+                        hbr: convertedHemoglobin(channelCalibration: coefficients, columns: columns, useHbo2: false)
+                    ),
+                    sampleRate: rate
+                ).map { SessionSummaryMetrics.normalizedMuseFlow($0.flow) }
+            }
+            return (flow(.leftLong), flow(.rightLong))
+        }
+        let dataset = try mendiSignals(from: table, duration: duration)
+        return (
+            estimateCardiac(from: dataset.signals[0], sampleRate: dataset.sampleRate)?.flow,
+            estimateCardiac(from: dataset.signals[1], sampleRate: dataset.sampleRate)?.flow
+        )
+    }
+
     private static func analyze(
         device: CaptureDevice,
         nirsTable: CSVTable?,
@@ -424,7 +504,9 @@ enum SessionSummaryAnalyzer {
         let weights = cardiac.map(\.weight)
         let heartRate = weightedMean(cardiac.map(\.heartRate), weights: weights)
         let hrv = weightedMean(cardiac.map(\.hrvRMSSD), weights: weights)
-        let flow = weightedMean(cardiac.map(\.flow), weights: weights)
+        let flow = weightedMean(cardiac.map(\.flow), weights: weights).map {
+            device.usesMuseKit ? SessionSummaryMetrics.normalizedMuseFlow($0) : $0
+        }
         let pulseOxygen = pulseOxygenation(optical, sampleRate: sampleRate, device: device)
 
         let calibration = device.includesFNIRS ? try OpticalCalibrationStore.load(for: device) : nil
@@ -449,7 +531,8 @@ enum SessionSummaryAnalyzer {
             hbrMicromolar: absoluteOxygen?.hbrMicromolar,
             alphaToDeltaRatio: eegEstimate?.alphaToDelta,
             betaToDeltaRatio: eegEstimate?.betaToDelta,
-            eegArtifactFraction: eegEstimate?.artifactFraction
+            eegArtifactFraction: eegEstimate?.artifactFraction,
+            opticalCalibration: calibration
         )
     }
 
@@ -489,9 +572,10 @@ enum SessionSummaryAnalyzer {
             }
         }
 
-        guard !scattering.isEmpty else {
+        let requiredWavelengths = device.usesMuseKit ? ["730", "850"] : ["660", "805"]
+        guard requiredWavelengths.allSatisfy({ scattering[$0] != nil }) else {
             throw AnalysisError.calibrationUnavailable(
-                "The saved recording did not contain valid short- and long-distance intensities for calibration."
+                "The saved recording did not contain valid short- and long-distance intensities at both required wavelengths for calibration."
             )
         }
 
@@ -499,7 +583,8 @@ enum SessionSummaryAnalyzer {
             scatteringByWavelength: scattering,
             calibratedAt: .now,
             assumedHbO2Micromolar: calibrationHbO2Micromolar,
-            assumedHbRMicromolar: calibrationHbRMicromolar
+            assumedHbRMicromolar: calibrationHbRMicromolar,
+            identifier: "manual-\(UUID().uuidString)"
         )
         try OpticalCalibrationStore.save(calibration, for: device)
         return calibration
@@ -823,16 +908,12 @@ enum SessionSummaryAnalyzer {
     ) -> (hbo2Micromolar: Double, hbrMicromolar: Double, saturationPercent: Double)? {
         let coefficients = extinctionCoefficients(for: device)
         let wavelengths = optical.wavelengths.filter {
-            (calibration.scattering(for: $0) != nil
-                || (device.usesMuseKit && calibration.scattering(for: 805) != nil))
-                && coefficients[$0] != nil
+            calibration.scattering(for: $0) != nil && coefficients[$0] != nil
         }
         guard wavelengths.count >= 2 else { return nil }
 
         let absorption = wavelengths.compactMap { wavelength -> (Double, Double, Double)? in
-            let scattering = calibration.scattering(for: wavelength)
-                ?? (device.usesMuseKit ? calibration.scattering(for: 805) : nil)
-            guard let scattering,
+            guard let scattering = calibration.scattering(for: wavelength),
                   let extinction = coefficients[wavelength],
                   let slope = opticalSlope(optical, wavelength: wavelength)
             else { return nil }
@@ -896,7 +977,12 @@ enum SessionSummaryAnalyzer {
                 channelRatios[channelIndex].beta.append(powers.beta / powers.delta)
             }
         }
-        guard acceptedEpochs * 2 >= epochCount else { return nil }
+        guard acceptedEpochs * 2 >= epochCount else {
+            return EEGEstimate(
+                alphaToDelta: nil, betaToDelta: nil,
+                artifactFraction: 1 - Double(acceptedEpochs) / Double(epochCount)
+            )
+        }
         let alpha = channelRatios.compactMap { median($0.alpha) }
         let beta = channelRatios.compactMap { median($0.beta) }
         return EEGEstimate(
@@ -906,16 +992,19 @@ enum SessionSummaryAnalyzer {
         )
     }
 
-    private static func isUsableEEGEpoch(_ values: [Double], usesMicrovolts: Bool) -> Bool {
-        guard values.allSatisfy(\.isFinite) else { return false }
+    static func isUsableEEGEpoch(_ values: [Double], usesMicrovolts: Bool) -> Bool {
+        guard !values.isEmpty, values.allSatisfy(\.isFinite) else { return false }
         let sorted = values.sorted()
         guard let low = percentile(sorted, 2.5), let high = percentile(sorted, 97.5) else { return false }
         let standardDeviation = sqrt(variance(values))
         let peakToPeak = high - low
         if usesMicrovolts {
+            // Muse samples include a DC offset. Reject large AC excursions, not the
+            // arbitrary ADC baseline; SD, peak-to-peak, and band power already remove DC.
+            let mean = values.reduce(0, +) / Double(values.count)
             return standardDeviation >= 0.2 && standardDeviation < 50
                 && peakToPeak >= 1 && peakToPeak < 150
-                && (values.map(abs).max() ?? .infinity) < 250
+                && (values.map { abs($0 - mean) }.max() ?? .infinity) < 250
         }
         return standardDeviation >= 10 && standardDeviation < 2_000
             && peakToPeak >= 32 && peakToPeak < 10_000
@@ -1049,32 +1138,66 @@ enum SessionSummaryAnalyzer {
     }
 }
 
-private enum OpticalCalibrationStore {
-    private static func key(for device: CaptureDevice) -> String {
-        "HydroShotApp.opticalCalibration.\(device.rawValue)"
+enum OpticalCalibrationStore {
+    static func key(for device: CaptureDevice) -> String {
+        let family = device.usesMuseKit ? "muse" : "mendi"
+        return "HydroShotApp.opticalCalibration.pairedRest20261104.\(family)"
     }
 
-    // Provisional on-head Mendi calibration; anchored to assumed HbO2/HbR concentrations.
+    // Independent first-five-minute fits; the 42/18 uM reference is assumed, not measured.
     private static let measuredMendiCalibration = ProvisionalOpticalCalibration(
         scatteringByWavelength: [
-            "660": 0.0249612563,
-            "805": 0.1352884011,
+            "660": 0.02978205112274307,
+            "805": 0.19722386184108887,
         ],
-        calibratedAt: Date(timeIntervalSince1970: 1_790_911_976),
+        calibratedAt: Date(timeIntervalSince1970: 1_793_814_425),
         assumedHbO2Micromolar: 42.0,
-        assumedHbRMicromolar: 18.0
+        assumedHbRMicromolar: 18.0,
+        identifier: "paired-rest-20261104-v1-mendi"
+    )
+
+    private static let measuredMuseCalibration = ProvisionalOpticalCalibration(
+        scatteringByWavelength: [
+            "730": 0.22863329278992175,
+            "850": 0.2563792583031544,
+        ],
+        calibratedAt: Date(timeIntervalSince1970: 1_793_813_840),
+        assumedHbO2Micromolar: 42.0,
+        assumedHbRMicromolar: 18.0,
+        identifier: "paired-rest-20261104-v1-muse"
     )
 
     static func load(for device: CaptureDevice) throws -> ProvisionalOpticalCalibration? {
+        guard device.includesFNIRS else { return nil }
         guard let data = UserDefaults.standard.data(forKey: key(for: device)) else {
-            return device.usesMuseKit ? try load(for: .mendiNIRS) : measuredMendiCalibration
+            return device.usesMuseKit ? measuredMuseCalibration : measuredMendiCalibration
         }
-        return try JSONDecoder().decode(ProvisionalOpticalCalibration.self, from: data)
+        let calibration = try JSONDecoder().decode(ProvisionalOpticalCalibration.self, from: data)
+        try validate(calibration, for: device)
+        return calibration
     }
 
     static func save(_ calibration: ProvisionalOpticalCalibration, for device: CaptureDevice) throws {
+        guard device.includesFNIRS else {
+            throw RecordingAnalysisError.invalidRecording("Optical calibration requires an fNIRS device.")
+        }
+        try validate(calibration, for: device)
         let data = try JSONEncoder().encode(calibration)
         UserDefaults.standard.set(data, forKey: key(for: device))
+    }
+
+    private static func validate(_ calibration: ProvisionalOpticalCalibration, for device: CaptureDevice) throws {
+        let wavelengths = device.usesMuseKit ? [730, 850] : [660, 805]
+        guard wavelengths.allSatisfy({ wavelength in
+            guard let value = calibration.scattering(for: wavelength) else { return false }
+            return value.isFinite && value > 0
+        }),
+        calibration.assumedHbO2Micromolar.isFinite, calibration.assumedHbO2Micromolar > 0,
+        calibration.assumedHbRMicromolar.isFinite, calibration.assumedHbRMicromolar > 0 else {
+            throw RecordingAnalysisError.calibrationUnavailable(
+                "The optical calibration is invalid or does not match this device's wavelengths."
+            )
+        }
     }
 }
 

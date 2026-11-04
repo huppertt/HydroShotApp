@@ -1421,9 +1421,9 @@ struct CognitiveTaskSelectionScreen: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Choose a task")
                             .font(.largeTitle.bold())
-                        Text(isDebugMode
-                             ? "\(profileName) · cognitive tasks without a device"
-                             : "\(profileName) · \(device?.title ?? "Device unavailable")")
+                        ProfileNameLabel(name: profileName, suffix: isDebugMode
+                                         ? " · cognitive tasks without a device"
+                                         : " · \(device?.title ?? "Device unavailable")")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -1513,9 +1513,9 @@ struct GoNoGoDifficultySelectionScreen: View {
                 VStack(alignment: .leading, spacing: 18) {
                     Text("Choose your level")
                         .font(.largeTitle.bold())
-                    Text(isDebugMode
-                         ? "\(profileName) · cognitive tasks without a device"
-                         : "\(profileName) · \(device?.title ?? "Device unavailable")")
+                    ProfileNameLabel(name: profileName, suffix: isDebugMode
+                                     ? " · cognitive tasks without a device"
+                                     : " · \(device?.title ?? "Device unavailable")")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
 
@@ -1665,9 +1665,9 @@ struct GoNoGoTaskScreen: View {
                 Text("\(difficulty.title) level")
                     .font(.headline)
                     .foregroundStyle(AppPalette.cyan)
-                Text(isDebugMode
-                     ? "\(profileName) · cognitive tasks without a device"
-                     : "\(profileName) · \(device?.title ?? "Device")")
+                ProfileNameLabel(name: profileName, suffix: isDebugMode
+                                 ? " · cognitive tasks without a device"
+                                 : " · \(device?.title ?? "Device")")
                     .font(.subheadline)
                     .foregroundStyle(AppPalette.cyan)
 
@@ -2063,9 +2063,9 @@ struct NBackLevelSelectionScreen: View {
                 VStack(alignment: .leading, spacing: 18) {
                     Text("Choose your N-back level")
                         .font(.largeTitle.bold())
-                    Text(isDebugMode
-                         ? "\(profileName) · cognitive tasks without a device"
-                         : "\(profileName) · \(device?.title ?? "Device unavailable")")
+                    ProfileNameLabel(name: profileName, suffix: isDebugMode
+                                     ? " · cognitive tasks without a device"
+                                     : " · \(device?.title ?? "Device unavailable")")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     if !isDebugMode, let device {
@@ -2508,9 +2508,9 @@ struct MemoryLevelSelectionScreen: View {
                 VStack(alignment: .leading, spacing: 18) {
                     Text("Choose your Memory level")
                         .font(.largeTitle.bold())
-                    Text(isDebugMode
-                         ? "\(profileName) · cognitive tasks without a device"
-                         : "\(profileName) · \(device?.title ?? "Device unavailable")")
+                    ProfileNameLabel(name: profileName, suffix: isDebugMode
+                                     ? " · cognitive tasks without a device"
+                                     : " · \(device?.title ?? "Device unavailable")")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     if !isDebugMode, let device {
@@ -3156,9 +3156,9 @@ struct TrailMakingLevelSelectionScreen: View {
                 VStack(alignment: .leading, spacing: 18) {
                     Text("Choose your Trails level")
                         .font(.largeTitle.bold())
-                    Text(isDebugMode
-                         ? "\(profileName) · cognitive tasks without a device"
-                         : "\(profileName) · \(device?.title ?? "Device unavailable")")
+                    ProfileNameLabel(name: profileName, suffix: isDebugMode
+                                     ? " · cognitive tasks without a device"
+                                     : " · \(device?.title ?? "Device unavailable")")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     if !isDebugMode, let device {
@@ -3669,10 +3669,7 @@ struct CognitiveTaskDetailsScreen: View {
 
                     DeviceBatteryStatusView(device: device)
 
-                    Label(
-                        "\(profileName) · \(device.title)",
-                        systemImage: "waveform.path.ecg"
-                    )
+                    ProfileNameLabel(name: profileName, suffix: " · \(device.title)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 

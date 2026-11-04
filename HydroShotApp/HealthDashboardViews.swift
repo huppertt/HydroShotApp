@@ -4,11 +4,190 @@ import SwiftUI
 enum HealthDashboardMode {
     case trend(profileID: UUID, sessionID: UUID)
     case fullReview
+
+    static func dailyScans(
+        profileID: UUID, sessionID: UUID,
+        scans: [RecordingSession], participantSessions: [ParticipantSession],
+        calendar: Calendar = .current
+    ) -> [RecordingSession] {
+        let selected = if let session = participantSessions.first(where: {
+            $0.id == sessionID && $0.profileID == profileID
+        }) {
+            scans.filter { $0.profileID == profileID && $0.participantSessionID == session.id }
+        } else if let anchor = scans.first(where: { $0.id == sessionID && $0.profileID == profileID }) {
+            scans.filter {
+                $0.profileID == profileID &&
+                    ((anchor.participantSessionID != nil && $0.participantSessionID == anchor.participantSessionID) ||
+                     (anchor.participantSessionID == nil && $0.participantSessionID == nil &&
+                      calendar.isDate($0.startedAt, inSameDayAs: anchor.startedAt)))
+            }
+        } else {
+            [RecordingSession]()
+        }
+        return selected.sorted { $0.startedAt < $1.startedAt }
+    }
+}
+
+extension SummaryReportDocument {
+    @MainActor
+    static func make(
+        scope: SummaryReportScope,
+        profileID: UUID,
+        profileName: String,
+        recordings: [RecordingSession],
+        participantSessions: [ParticipantSession],
+        drinks: [HydroShotDrinkLog],
+        generatedAt: Date = .now,
+        calendar: Calendar = .current
+    ) throws -> SummaryReportDocument {
+        let profileScans = recordings.filter { $0.profileID == profileID }.sorted { $0.startedAt < $1.startedAt }
+        let selected: [RecordingSession]
+        let context: [RecordingSession]
+        let overview: DashboardSession
+        let scopeDescription: String
+        switch scope {
+        case .weekly:
+            selected = profileScans
+            context = selected
+            let sessions = DashboardSession.aggregate(selected)
+            guard let latest = sessions.last else { throw SummaryReportError.noRecordings }
+            overview = latest
+            scopeDescription = "\(sessions.count) sessions • \(selected.count) recordings. Weekly means across all saved sessions, not a calendar-week filter. Summary values are the latest session averages; detailed plots show individual recordings."
+        case .daily(let sessionID):
+            selected = HealthDashboardMode.dailyScans(
+                profileID: profileID, sessionID: sessionID, scans: profileScans, participantSessions: participantSessions
+            )
+            context = selected
+            guard let latest = selected.last else { throw SummaryReportError.noRecordings }
+            overview = DashboardSession(scan: latest)
+            scopeDescription = "\(selected.count) recordings in the selected day's session. Summary values are the latest recording; plots include all recordings in this session."
+        case .recording(let recordingID):
+            guard let record = profileScans.first(where: { $0.id == recordingID }) else {
+                throw SummaryReportError.noRecordings
+            }
+            selected = [record]
+            context = HealthDashboardMode.dailyScans(
+                profileID: profileID, sessionID: recordingID, scans: profileScans, participantSessions: participantSessions
+            )
+            overview = DashboardSession(scan: record)
+            scopeDescription = "Selected recording: \(record.startedAt.formatted(date: .abbreviated, time: .shortened)). Summary and cognitive results describe this recording only. Brain comparison panels include \(context.count) recordings from its day's session and mark the selected recording."
+        }
+        func snapshot(_ scan: RecordingSession) -> SummaryReportRecord {
+            var notes: [String] = []
+            if !scan.qualityPassed { notes.append("Signal quality warning: \(scan.qualityWarning)") }
+            if let error = scan.summaryError { notes.append("Summary analysis: \(error)") }
+            if scan.device.includesEEG, let reason = scan.eegUnavailableMessage {
+                notes.append("EEG: \(reason) This does not mean no brain activity.")
+            }
+            if let error = scan.taskGLMAnalysisError { notes.append("Task activity analysis: \(error)") }
+            let logs = drinks.filter {
+                $0.profileID == profileID && Calendar.current.isDate($0.loggedAt, inSameDayAs: scan.startedAt)
+            }
+            let drinkInfo = logs.isEmpty ? "No Brain Wave drink logged that day."
+                : "Brain Wave drink logs that day: " + logs.sorted { $0.loggedAt < $1.loggedAt }
+                    .map { $0.loggedAt.formatted(date: .omitted, time: .shortened) }.joined(separator: ", ")
+            return SummaryReportRecord(
+                id: scan.id, date: scan.startedAt, device: scan.device.title,
+                duration: ProfileRecordingSummary.formattedDuration(scan.durationSeconds) + " • " + drinkInfo,
+                metrics: scan.summaryMetrics, includesFNIRS: scan.device.includesFNIRS, includesEEG: scan.device.includesEEG,
+                eegUnavailableMessage: scan.eegUnavailableMessage, notes: notes
+            )
+        }
+        let metrics = overview.summaryMetrics
+        let metricDefinitions = [DashboardCategory.vascular, .neural, .cardiovascular].flatMap(\.metrics).filter { metric in
+            [.alpha, .beta, .alphaBeta].contains(metric) ? selected.contains { $0.device.includesEEG }
+                : selected.contains { $0.device.includesFNIRS }
+        }
+        var values = metricDefinitions.map { metric in
+            SummaryReportValue(
+                id: metric.rawValue, title: metric.title, value: metric.value(in: metrics),
+                formatted: metric.formatted(metric.value(in: metrics)), color: metric.color
+            )
+        }
+        if let fraction = metrics?.eegArtifactFraction {
+            values.append(SummaryReportValue(
+                id: "artifacts", title: "EEG artifact rejected", value: fraction * 100,
+                formatted: BrainValueFormatting.string(fraction * 100, suffix: "%"), color: .teal
+            ))
+        }
+        let isRecording: Bool
+        if case .recording = scope { isRecording = true } else { isRecording = false }
+        var trends: [SummaryReportTrend] = []
+        for metric in metricDefinitions {
+            let isEEG = [.alpha, .beta, .alphaBeta].contains(metric)
+            // A recording PDF includes only the three brain-comparison measurements.
+            if isRecording && ![.bloodFlow, .tissueOxygen, .alphaBeta].contains(metric) { continue }
+            let applicable = context.filter { isEEG ? $0.device.includesEEG : $0.device.includesFNIRS }
+            let groups: [[RecordingSession]]
+            if case .weekly = scope {
+                groups = Dictionary(grouping: applicable) {
+                    calendar.dateInterval(of: .weekOfYear, for: $0.startedAt)?.start
+                        ?? calendar.startOfDay(for: $0.startedAt)
+                }.sorted { $0.key < $1.key }.map { $0.value }
+            } else {
+                groups = [applicable]
+            }
+            var rowNumber = 0
+            for group in groups {
+                for start in stride(from: 0, to: group.count, by: 10) {
+                    let chunk = Array(group[start..<min(start + 10, group.count)])
+                    let weekLabel: String
+                    if case .weekly = scope, let first = chunk.first {
+                        let weekStart = calendar.dateInterval(of: .weekOfYear, for: first.startedAt)?.start
+                            ?? calendar.startOfDay(for: first.startedAt)
+                        weekLabel = "Week of \(weekStart.formatted(date: .abbreviated, time: .omitted)) • "
+                    } else {
+                        weekLabel = ""
+                    }
+                    let brainMeasurement: BrainSummaryMeasurement? = switch metric {
+                    case .bloodFlow: .flow
+                    case .tissueOxygen: .tissueOxygen
+                    case .alphaBeta: .eeg
+                    default: nil
+                    }
+                    trends.append(SummaryReportTrend(
+                        title: metric.title + (rowNumber > 0 ? " (continued)" : ""), color: metric.color,
+                        points: chunk.map { scan in
+                            let raw = metric.value(in: scan.summaryMetrics)
+                            let value = raw.flatMap { $0.isFinite ? $0 : nil }
+                            return SummaryReportPoint(
+                                recordID: scan.id, date: scan.startedAt, value: value, formatted: metric.formatted(value),
+                                unavailableMessage: isEEG && value == nil ? scan.eegUnavailableMessage : nil,
+                                selected: isRecording && selected.first?.id == scan.id
+                            )
+                        },
+                        brainMeasurement: brainMeasurement,
+                        rangeLabel: "\(weekLabel)Recordings \(start + 1)–\(start + chunk.count) of \(group.count)\(rowNumber > 0 ? " • continued from previous row" : ""). Cognitive-test brain values represent task-rest periods."
+                    ))
+                    rowNumber += 1
+                }
+            }
+        }
+        let tasks = selected.flatMap { DashboardSession(scan: $0).cognitiveTaskRuns }
+            .sorted { $0.startedAt < $1.startedAt }.map { run in
+                SummaryReportTask(
+                    title: run.kind.title, date: run.startedAt, level: run.level,
+                    results: [
+                        "\(run.kind.scoreTitle): \(BrainValueFormatting.string(run.scorePercent, suffix: "%"))",
+                        "\(run.kind.timeTitle): \(BrainValueFormatting.string(run.timeMilliseconds, suffix: "ms"))"
+                    ] + run.results.map { "\($0.title): \($0.value)" }
+                )
+            }
+        let message = overview.includesEEG && metrics?.alphaBetaRatio == nil
+            ? overview.eegUnavailableMessage ?? "No valid EEG ratio is available for this summary." : nil
+        return SummaryReportDocument(
+            scope: scope, profileID: profileID, profileName: profileName, generatedAt: generatedAt,
+            description: scopeDescription, records: selected.map(snapshot), overviewMetrics: metrics,
+            overviewValues: values, overviewEEGMessage: message, trends: trends, tasks: tasks,
+            contextRecords: context.map(snapshot)
+        )
+    }
 }
 
 private enum DashboardMetric: String, CaseIterable, Identifiable {
     case alpha
     case beta
+    case alphaBeta
     case tissueOxygen
     case hbo2
     case hbr
@@ -23,6 +202,7 @@ private enum DashboardMetric: String, CaseIterable, Identifiable {
         switch self {
         case .alpha: "Alpha / delta power"
         case .beta: "Beta / delta power"
+        case .alphaBeta: "EEG Alpha / Beta Ratio"
         case .tissueOxygen: "Tissue oxygen saturation"
         case .hbo2: "HbO₂"
         case .hbr: "HbR"
@@ -40,7 +220,7 @@ private enum DashboardMetric: String, CaseIterable, Identifiable {
         case .bloodFlow: "a.u."
         case .heartRate: "bpm"
         case .hrv: "ms"
-        case .alpha, .beta: "ratio"
+        case .alpha, .beta, .alphaBeta: "ratio"
         }
     }
 
@@ -48,6 +228,7 @@ private enum DashboardMetric: String, CaseIterable, Identifiable {
         switch self {
         case .alpha: .purple
         case .beta: .yellow
+        case .alphaBeta: .teal
         case .tissueOxygen, .hbr: .blue
         case .hbo2, .bloodOxygen: .red
         case .bloodFlow: AppPalette.green
@@ -59,7 +240,7 @@ private enum DashboardMetric: String, CaseIterable, Identifiable {
         switch self {
         case .alpha, .beta, .tissueOxygen, .hbo2, .bloodOxygen, .bloodFlow: true
         case .heartRate, .hrv: false
-        case .hbr: nil
+        case .hbr, .alphaBeta: nil
         }
     }
 
@@ -68,6 +249,7 @@ private enum DashboardMetric: String, CaseIterable, Identifiable {
         return switch self {
         case .alpha: metrics.alphaToDeltaRatio
         case .beta: metrics.betaToDeltaRatio
+        case .alphaBeta: metrics.alphaBetaRatio
         case .tissueOxygen: metrics.tissueOxygenSaturationPercent
         case .hbo2: metrics.hbo2Micromolar
         case .hbr: metrics.hbrMicromolar
@@ -79,8 +261,7 @@ private enum DashboardMetric: String, CaseIterable, Identifiable {
     }
 
     func formatted(_ value: Double?) -> String {
-        guard let value, value.isFinite else { return "—" }
-        return String(format: "%.1f %@", value, suffix)
+        BrainValueFormatting.string(value, suffix: suffix, decimals: suffix == "ratio" ? 2 : 1)
     }
 }
 
@@ -103,7 +284,7 @@ private enum DashboardCategory: String, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
-        case .neural: "EEG activity across sessions"
+        case .neural: "EEG activity and power ratios"
         case .vascular: "Brain oxygenation and blood flow"
         case .cardiovascular: "Heart and blood oxygen measures"
         case .cognitive: "Task-based performance"
@@ -130,7 +311,7 @@ private enum DashboardCategory: String, CaseIterable, Identifiable {
 
     var metrics: [DashboardMetric] {
         switch self {
-        case .neural: [.alpha, .beta]
+        case .neural: [.alphaBeta, .alpha, .beta]
         case .vascular: [.tissueOxygen, .hbo2, .hbr, .bloodFlow]
         case .cardiovascular: [.heartRate, .hrv, .bloodOxygen]
         case .cognitive: []
@@ -231,6 +412,18 @@ private struct DashboardSession: Identifiable {
     let trailMakingTasks: [TrailMakingTaskPerformance]
     let taskActivities: [Date: DashboardTaskActivity]
     let containsTaskRestMetrics: Bool
+    let eegUnavailableMessage: String?
+    let includesEEG: Bool
+
+    static func aggregate(_ scans: [RecordingSession]) -> [DashboardSession] {
+        let groups = Dictionary(grouping: scans) { scan in
+            scan.participantSessionID.map { "session:\($0.uuidString)" }
+                ?? "day:\(Calendar.current.startOfDay(for: scan.startedAt).timeIntervalSince1970)"
+        }
+        return groups.values
+            .map { DashboardSession(scans: $0, sessionID: $0.first?.participantSessionID) }
+            .sorted { $0.startedAt < $1.startedAt }
+    }
 
     var cognitiveTaskRuns: [DashboardCognitiveTaskRun] {
         let goNoGoRuns = cognitiveTasks.map { task in
@@ -294,6 +487,8 @@ private struct DashboardSession: Identifiable {
     }
 
     init(scan: RecordingSession) {
+        includesEEG = scan.device.includesEEG
+        eegUnavailableMessage = scan.eegUnavailableMessage
         id = scan.id
         profileID = scan.profileID
         participantSessionID = scan.participantSessionID
@@ -310,6 +505,8 @@ private struct DashboardSession: Identifiable {
     }
 
     init(scans: [RecordingSession], sessionID: UUID?) {
+        includesEEG = scans.contains { $0.device.includesEEG }
+        eegUnavailableMessage = nil
         let ordered = scans.sorted { $0.startedAt < $1.startedAt }
         let metricRows = ordered.compactMap(\.summaryMetrics)
         id = sessionID ?? ordered.first?.id ?? UUID()
@@ -390,11 +587,42 @@ private struct DashboardSession: Identifiable {
 struct FullReviewDashboardScreen: View {
     @Query(sort: \RecordingSession.startedAt) private var sessions: [RecordingSession]
     @Query(sort: \ParticipantProfile.name) private var profiles: [ParticipantProfile]
+    @Query(sort: \ParticipantSession.startedAt) private var participantSessionsForReport: [ParticipantSession]
+    @Query(sort: \HydroShotDrinkLog.loggedAt) private var drinkLogsForReport: [HydroShotDrinkLog]
 
     @State private var selectedProfileID: UUID?
+    @State private var selectedSessionID: UUID?
+    @State private var showingDaySelection = false
+    @State private var showingProfileSelection = false
+    @State private var dashboardResetID = UUID()
     let openProfile: (UUID) -> Void
-    let selectSession: (UUID) -> Void
+    let collectData: (UUID?) -> Void
+    let openRecording: (UUID, UUID) -> Void
     let returnWelcome: () -> Void
+
+    init(
+        profileID: UUID? = nil, sessionID: UUID? = nil,
+        openProfile: @escaping (UUID) -> Void,
+        collectData: @escaping (UUID?) -> Void,
+        openRecording: @escaping (UUID, UUID) -> Void,
+        returnWelcome: @escaping () -> Void
+    ) {
+        _selectedProfileID = State(initialValue: profileID)
+        _selectedSessionID = State(initialValue: sessionID)
+        self.openProfile = openProfile
+        self.collectData = collectData
+        self.openRecording = openRecording
+        self.returnWelcome = returnWelcome
+    }
+
+    private var navigationActions: ReviewNavigationActions {
+        ReviewNavigationActions(
+            home: returnWelcome,
+            trends: showWeeklyTrends,
+            collect: { collectData(selectedProfile?.id) },
+            profile: selectedProfile.map { profile in { openProfile(profile.id) } }
+        )
+    }
 
     private var selectedProfile: ParticipantProfile? {
         guard let selectedProfileID else { return nil }
@@ -405,15 +633,15 @@ struct FullReviewDashboardScreen: View {
         Group {
             if let selectedProfile {
                 HealthDashboardScreen(
-                    mode: .fullReview,
+                    mode: selectedSessionID.map { .trend(profileID: selectedProfile.id, sessionID: $0) } ?? .fullReview,
                     profileName: selectedProfile.name,
                     profileID: selectedProfile.id,
                     sessions: sessions.filter { $0.profileID == selectedProfile.id },
-                    profilePicker: { profilePicker },
-                    openProfile: { openProfile(selectedProfile.id) },
-                    selectSession: { selectSession(selectedProfile.id) },
-                    returnWelcome: returnWelcome
+                    onSessionDeleted: showWeeklyTrends,
+                    reviewNavigation: navigationActions,
+                    openRecording: { openRecording(selectedProfile.id, $0) }
                 )
+                .id(dashboardResetID)
             } else if profiles.isEmpty {
                 ZStack {
                     AppPalette.background.ignoresSafeArea()
@@ -434,33 +662,136 @@ struct FullReviewDashboardScreen: View {
                                 .font(.body)
                                 .foregroundStyle(.secondary)
                         }
-                        profilePicker
                     }
                     .padding(24)
                     .frame(maxWidth: 620, maxHeight: .infinity, alignment: .topLeading)
                 }
             }
         }
-        .navigationTitle("Full Review")
-        .navigationBarTitleDisplayMode(.inline)
-        .safeAreaInset(edge: .bottom) {
-            Button("Return to Welcome Screen", action: returnWelcome)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(AppPalette.cyan)
-                .padding(.vertical, 12)
-                .frame(maxWidth: .infinity)
-                .background(AppPalette.background)
+        .toolbar(.hidden, for: .navigationBar)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 12) {
+                BrainBrandHeader()
+                if !profiles.isEmpty { profilePicker }
+                HStack(spacing: 10) {
+                    trendToggle("View Weekly Trends", selected: selectedSessionID == nil) {
+                        showWeeklyTrends()
+                    }
+                    trendToggle("View Daily Trends", selected: selectedSessionID != nil) {
+                        showingDaySelection = true
+                    }
+                }
+                .disabled(selectedProfile == nil)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            .frame(maxWidth: .infinity)
+            .background(AppPalette.background)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                if let selectedProfile {
+                    SendSummaryReportButton(enabled: sessions.contains { $0.profileID == selectedProfile.id }) {
+                        try SummaryReportDocument.make(
+                            scope: selectedSessionID.map(SummaryReportScope.daily) ?? .weekly,
+                            profileID: selectedProfile.id, profileName: selectedProfile.name,
+                            recordings: sessions, participantSessions: participantSessionsForReport,
+                            drinks: drinkLogsForReport
+                        )
+                    }
+                }
+                ReviewBottomNavigation(actions: navigationActions)
+            }
+        }
+        .onChange(of: selectedProfileID) { _, _ in showWeeklyTrends() }
+        .sheet(isPresented: $showingProfileSelection) {
+            NavigationStack {
+                List(profiles) { profile in
+                    Button {
+                        selectedProfileID = profile.id
+                        showingProfileSelection = false
+                    } label: {
+                        HStack {
+                            ProfileNameLabel(name: profile.name, profileID: profile.id)
+                            Spacer()
+                            if profile.id == selectedProfileID {
+                                Image(systemName: "checkmark").foregroundStyle(AppPalette.cyan)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+                .navigationTitle("Select a profile")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { showingProfileSelection = false }
+                    }
+                }
+            }
+        }
+        .sheet(isPresented: $showingDaySelection) {
+            if let selectedProfile {
+                VStack(spacing: 0) {
+                    BrainBrandHeader().padding().background(AppPalette.background)
+                    NavigationStack {
+                        SessionReviewSelectionScreen(profileID: selectedProfile.id) { sessionID in
+                            selectedSessionID = sessionID
+                            dashboardResetID = UUID()
+                            showingDaySelection = false
+                        }
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Cancel") { showingDaySelection = false }
+                            }
+                        }
+                    }
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    ReviewBottomNavigation(actions: ReviewNavigationActions(
+                        home: { showingDaySelection = false; navigationActions.home() },
+                        trends: { showingDaySelection = false; navigationActions.trends() },
+                        collect: { showingDaySelection = false; navigationActions.collect() },
+                        profile: navigationActions.profile.map { action in
+                            { showingDaySelection = false; action() }
+                        }
+                    ))
+                }
+            }
         }
     }
 
+    private func showWeeklyTrends() {
+        selectedSessionID = nil
+        dashboardResetID = UUID()
+    }
+
+    private func trendToggle(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.subheadline.weight(.semibold))
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .foregroundStyle(selected ? .black : AppPalette.cyan)
+                .background(selected ? AppPalette.cyan : AppPalette.card, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppPalette.cyan, lineWidth: 1.5))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
     private var profilePicker: some View {
-        Picker("Profile", selection: $selectedProfileID) {
-            Text("Select a profile").tag(nil as UUID?)
-            ForEach(profiles) { profile in
-                Text(profile.name).tag(Optional(profile.id))
+        Button {
+            showingProfileSelection = true
+        } label: {
+            HStack {
+                if let selectedProfile {
+                    ProfileNameLabel(name: selectedProfile.name, profileID: selectedProfile.id)
+                } else {
+                    Text("Select a profile")
+                }
+                Spacer()
+                Image(systemName: "chevron.down")
             }
         }
-        .pickerStyle(.menu)
+        .buttonStyle(.plain)
         .tint(AppPalette.cyan)
         .font(.title3.weight(.semibold))
         .padding(.horizontal, 18)
@@ -480,12 +811,9 @@ struct HealthDashboardScreen: View {
     let profileName: String
     var profileID: UUID? = nil
     var sessions: [RecordingSession] = []
-    var profilePicker: (() -> AnyView)? = nil
-    var openProfile: (() -> Void)? = nil
-    var selectSession: (() -> Void)? = nil
-    var returnWelcome: (() -> Void)? = nil
-    var runAnotherScan: (() -> Void)? = nil
     var onSessionDeleted: (() -> Void)? = nil
+    var reviewNavigation: ReviewNavigationActions? = nil
+    var openRecording: ((UUID) -> Void)? = nil
 
     @Query(sort: \RecordingSession.startedAt) private var allSessions: [RecordingSession]
     @Query(sort: \ParticipantSession.startedAt) private var participantSessions: [ParticipantSession]
@@ -501,73 +829,41 @@ struct HealthDashboardScreen: View {
         profileName: String,
         profileID: UUID? = nil,
         sessions: [RecordingSession] = [],
-        @ViewBuilder profilePicker: @escaping () -> some View = { EmptyView() },
-        openProfile: (() -> Void)? = nil,
-        selectSession: (() -> Void)? = nil,
-        returnWelcome: (() -> Void)? = nil,
-        runAnotherScan: (() -> Void)? = nil,
-        onSessionDeleted: (() -> Void)? = nil
+        onSessionDeleted: (() -> Void)? = nil,
+        reviewNavigation: ReviewNavigationActions? = nil,
+        openRecording: ((UUID) -> Void)? = nil
     ) {
         self.mode = mode
         self.profileName = profileName
         self.profileID = profileID
         self.sessions = sessions
-        self.profilePicker = { AnyView(profilePicker()) }
-        self.openProfile = openProfile
-        self.selectSession = selectSession
-        self.returnWelcome = returnWelcome
-        self.runAnotherScan = runAnotherScan
         self.onSessionDeleted = onSessionDeleted
+        self.reviewNavigation = reviewNavigation
+        self.openRecording = openRecording
     }
 
     private var scopedSessions: [DashboardSession] {
         return switch mode {
         case .fullReview:
-            aggregateSessions(sessions)
+            DashboardSession.aggregate(sessions)
         case .trend(let profileID, let sessionID):
-            if let explicitSession = participantSessions.first(where: { $0.id == sessionID }) {
-                allSessions.filter { $0.profileID == profileID && $0.participantSessionID == explicitSession.id }
-                    .sorted { $0.startedAt < $1.startedAt }
-                    .map(DashboardSession.init(scan:))
-            } else if let anchor = allSessions.first(where: { $0.id == sessionID }) {
-                allSessions.filter {
-                    $0.profileID == profileID &&
-                        ($0.participantSessionID == anchor.participantSessionID ||
-                         (anchor.participantSessionID == nil &&
-                          $0.participantSessionID == nil &&
-                          Calendar.current.isDate($0.startedAt, inSameDayAs: anchor.startedAt)))
-                }
-                .sorted { $0.startedAt < $1.startedAt }
-                .map(DashboardSession.init(scan:))
-            } else {
-                []
-            }
+            HealthDashboardMode.dailyScans(
+                profileID: profileID, sessionID: sessionID,
+                scans: allSessions, participantSessions: participantSessions
+            ).map(DashboardSession.init(scan:))
         }
-    }
-
-    private func aggregateSessions(_ scans: [RecordingSession]) -> [DashboardSession] {
-        let groups = Dictionary(grouping: scans) { scan in
-            scan.participantSessionID.map { "session:\($0.uuidString)" }
-                ?? "day:\(Calendar.current.startOfDay(for: scan.startedAt).timeIntervalSince1970)"
-        }
-        return groups.values
-            .map { group in
-                DashboardSession(scans: group, sessionID: group.first?.participantSessionID)
-            }
-            .sorted { $0.startedAt < $1.startedAt }
     }
 
     private var title: String {
         return switch mode {
-        case .trend: "Trend Review"
-        case .fullReview: "Full Review"
+        case .trend: "Daily Trends"
+        case .fullReview: "Weekly Trends"
         }
     }
 
     private var displayedCategories: [DashboardCategory] {
-        switch mode {
-        case .trend: [.neural, .vascular, .cardiovascular, .cognitive]
-        case .fullReview: DashboardCategory.allCases
+        DashboardCategory.allCases.filter {
+            $0 != .neural || scopedSessions.contains(where: \.includesEEG)
         }
     }
 
@@ -579,22 +875,12 @@ struct HealthDashboardScreen: View {
                     VStack(alignment: .leading, spacing: 7) {
                         Text(title)
                             .font(.largeTitle.bold())
-                        Text(profileName)
+                        ProfileNameLabel(name: profileName, profileID: profileID)
                             .font(.headline)
                             .foregroundStyle(AppPalette.cyan)
                         Text(scopeDescription)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
-                        if case .fullReview = mode {
-                            profilePicker?()
-                            if openProfile != nil {
-                                Button(action: { openProfile?() }) {
-                                    Label("View user profile", systemImage: "person.crop.circle")
-                                        .font(.subheadline.weight(.semibold))
-                                }
-                                .foregroundStyle(AppPalette.cyan)
-                            }
-                        }
                     }
 
                     if case .fullReview = mode {
@@ -602,6 +888,29 @@ struct HealthDashboardScreen: View {
                         motivationalCard
                     } else {
                         sessionCountCard
+                        if let openRecording {
+                            Menu {
+                                ForEach(scopedSessions) { recording in
+                                    Button(recording.startedAt.formatted(date: .omitted, time: .standard)) {
+                                        openRecording(recording.id)
+                                    }
+                                }
+                            } label: {
+                                Label("Choose a recording to view", systemImage: "clock")
+                                    .font(.headline)
+                                    .frame(maxWidth: .infinity).padding()
+                                    .background(AppPalette.card, in: RoundedRectangle(cornerRadius: 12))
+                            }
+                            .disabled(scopedSessions.isEmpty)
+                        }
+                        if reviewNavigation != nil {
+                            Button(role: .destructive) {
+                                showingDeleteConfirmation = true
+                            } label: {
+                                Label("Delete this day's session", systemImage: "trash")
+                            }
+                            .font(.caption)
+                        }
                     }
 
                     if scopedSessions.isEmpty {
@@ -627,12 +936,6 @@ struct HealthDashboardScreen: View {
                         }
                     }
 
-                    if case .trend = mode, let returnWelcome {
-                        PostScanNavigationActions(
-                            runAnotherScan: runAnotherScan,
-                            returnWelcome: returnWelcome
-                        )
-                    }
                 }
                 .padding(20)
                 .frame(maxWidth: 760)
@@ -654,12 +957,46 @@ struct HealthDashboardScreen: View {
             }
         }
         .sheet(item: $selectedCategory) { category in
-            NavigationStack {
-                DashboardCategoryDetail(
-                    category: category,
-                    mode: mode,
-                    sessions: scopedSessions
-                )
+            VStack(spacing: 0) {
+                if reviewNavigation != nil {
+                    BrainBrandHeader().padding().background(AppPalette.background)
+                }
+                NavigationStack {
+                    DashboardCategoryDetail(
+                        category: category,
+                        mode: mode,
+                        sessions: scopedSessions,
+                        openRecording: openRecording.map { action in
+                            { id in selectedCategory = nil; action(id) }
+                        }
+                    )
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if let reviewNavigation {
+                    VStack(spacing: 0) {
+                        if let profileID {
+                            SendSummaryReportButton(enabled: !scopedSessions.isEmpty) {
+                                let scope: SummaryReportScope = switch mode {
+                                case .fullReview: .weekly
+                                case .trend(_, let sessionID): .daily(sessionID)
+                                }
+                                return try SummaryReportDocument.make(
+                                    scope: scope, profileID: profileID, profileName: profileName,
+                                    recordings: allSessions, participantSessions: participantSessions, drinks: drinkLogs
+                                )
+                            }
+                        }
+                        ReviewBottomNavigation(actions: ReviewNavigationActions(
+                            home: { selectedCategory = nil; reviewNavigation.home() },
+                            trends: { selectedCategory = nil; reviewNavigation.trends() },
+                            collect: { selectedCategory = nil; reviewNavigation.collect() },
+                            profile: reviewNavigation.profile.map { action in
+                                { selectedCategory = nil; action() }
+                            }
+                        ))
+                    }
+                }
             }
         }
         .confirmationDialog(
@@ -687,11 +1024,11 @@ struct HealthDashboardScreen: View {
             if let first = scopedSessions.first {
                 "\(first.startedAt.formatted(date: .complete, time: .omitted)) · \(drinkReference(for: first))"
             } else {
-                "Sessions from the selected day"
+                "Scans within the selected day's session"
             }
         case .fullReview:
             if let latest = scopedSessions.last {
-                "All recorded sessions · latest scan: \(drinkReference(for: latest))"
+                "Across recorded sessions · latest scan: \(drinkReference(for: latest))"
             } else {
                 "All recorded sessions for this profile"
             }
@@ -699,14 +1036,16 @@ struct HealthDashboardScreen: View {
     }
 
     private var sessionCountCard: some View {
-        let content = HStack(spacing: 12) {
+        HStack(spacing: 12) {
             Image(systemName: "waveform.path")
                 .font(.title2)
                 .foregroundStyle(AppPalette.cyan)
             VStack(alignment: .leading, spacing: 3) {
-                Text("\(sessionGroupCount) \(sessionGroupCount == 1 ? "session" : "sessions")")
+                Text(mode.isFullReview
+                     ? "\(sessionGroupCount) \(sessionGroupCount == 1 ? "session" : "sessions")"
+                     : "\(scopedSessions.count) \(scopedSessions.count == 1 ? "recording" : "recordings") so far today")
                     .font(.headline)
-                Text(mode.isFullReview ? "Across all recorded dates · \(sessions.count) scans" : "Scans in this session")
+                Text(mode.isFullReview ? "Weekly trends across sessions · \(sessions.count) scans" : "Daily trends within this session")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -714,14 +1053,6 @@ struct HealthDashboardScreen: View {
         }
         .padding()
         .background(AppPalette.card, in: RoundedRectangle(cornerRadius: 16))
-        return Group {
-            if mode.isFullReview, let selectSession {
-                Button(action: selectSession) { content }
-                    .buttonStyle(.plain)
-            } else {
-                content
-            }
-        }
     }
 
     private var sessionGroupCount: Int {
@@ -1119,6 +1450,7 @@ private struct DashboardCategoryDetail: View {
     let category: DashboardCategory
     let mode: HealthDashboardMode
     let sessions: [DashboardSession]
+    var openRecording: ((UUID) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Query(sort: \HydroShotDrinkLog.loggedAt) private var drinkLogs: [HydroShotDrinkLog]
@@ -1134,7 +1466,7 @@ private struct DashboardCategoryDetail: View {
                         VStack(alignment: .leading, spacing: 5) {
                             Text(category.title)
                                 .font(.title2.bold())
-                            Text(mode.isFullReview ? "All sessions" : "Sessions from this day")
+                            Text(mode.isFullReview ? "Weekly trends across sessions" : "Daily trends within this session")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -1185,6 +1517,39 @@ private struct DashboardCategoryDetail: View {
                 )
             }
 
+            if !mode.isFullReview {
+                BrainRecordingStrip(
+                    observations: sessions.filter {
+                        ![.alpha, .beta, .alphaBeta].contains(metric) || $0.includesEEG
+                    }.map {
+                        BrainValueObservation(
+                            id: $0.id, date: $0.startedAt, value: metric.value(in: $0.summaryMetrics),
+                            unavailableMessage: [.alpha, .beta, .alphaBeta].contains(metric)
+                                && metric.value(in: $0.summaryMetrics) == nil ? $0.eegUnavailableMessage : nil
+                        )
+                    },
+                    title: metric.title, color: metric.color, brainHeight: 75,
+                    level: { value in
+                        guard let value, value.isFinite else { return nil }
+                        switch metric {
+                        case .tissueOxygen, .bloodOxygen:
+                            return min(1, max(0, value / 100))
+                        case .heartRate:
+                            return min(1, max(0, value / 180))
+                        case .hbo2, .hbr:
+                            return 0.5 + 0.5 * value / (abs(value) + 60)
+                        default:
+                            let magnitude = abs(value)
+                            let scale = metric == .hrv ? 100.0 : 1.0
+                            return magnitude / (magnitude + scale)
+                        }
+                    },
+                    formatted: metric.formatted,
+                    select: openRecording
+                )
+                Text("Whole-recording values illustrated in both frontal ROIs; not a spatial map.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
             DashboardLineChart(observations: available, metric: metric)
                 .frame(height: 150)
 

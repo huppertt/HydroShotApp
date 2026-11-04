@@ -26,6 +26,7 @@ struct RecordingDataFile: Codable {
     var trailMakingTask: TrailMakingTaskPerformance?
     var taskGLMAnalysis: TaskGLMAnalysis?
     var taskGLMAnalysisError: String?
+    var recordingKind: RecordingKind?
 
     static func read(from url: URL) throws -> RecordingDataFile {
         let decoder = JSONDecoder()
@@ -53,6 +54,7 @@ struct RecordingDataFile: Codable {
         qualityWarning: String,
         nirs: RecordingSignalData?,
         eeg: RecordingSignalData?,
+        recordingKind: RecordingKind? = nil,
         cognitiveTask: CognitiveTaskPerformance? = nil,
         nBackTask: NBackTaskPerformance? = nil,
         memoryTask: MemoryTaskPerformance? = nil,
@@ -74,6 +76,7 @@ struct RecordingDataFile: Codable {
         self.qualityWarning = qualityWarning
         self.nirs = nirs
         self.eeg = eeg
+        self.recordingKind = recordingKind
         summaryMetrics = nil
         summaryError = nil
         self.cognitiveTask = cognitiveTask

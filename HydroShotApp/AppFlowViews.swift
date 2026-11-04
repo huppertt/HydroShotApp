@@ -6,7 +6,6 @@ private enum AppRoute: Hashable {
     case drinkProfiles
     case drinkLog(UUID)
     case review
-    case sessionReviewSelection(UUID)
     case devices(UUID)
     case quality(UUID, CaptureDevice)
     case sessionSelection(UUID, CaptureDevice, Bool, String)
@@ -32,10 +31,32 @@ private enum AppRoute: Hashable {
     case debugTrails(UUID, UUID, TrailMakingLevel)
     case quickSession(UUID, UUID, CaptureDevice, Bool, String)
     case summary(UUID, UUID)
+    case recordingReview(UUID, UUID)
     case liveBrainView(UUID, UUID?, Date?, CaptureDevice)
     case trendReview(UUID, UUID)
     case profile(UUID)
     case placeholder(String)
+
+    var profileID: UUID? {
+        switch self {
+        case .profiles, .drinkProfiles, .review, .placeholder: nil
+        case .drinkLog(let id), .devices(let id), .profile(let id),
+             .quality(let id, _), .sessionSelection(let id, _, _, _),
+             .sessionMode(let id, _, _, _, _), .cognitiveTasks(let id, _, _, _, _),
+             .cognitiveTaskDetails(let id, _, _, _, _, _),
+             .goNoGoDifficulty(let id, _, _, _, _), .goNoGo(let id, _, _, _, _, _),
+             .nBackLevel(let id, _, _, _, _), .nBack(let id, _, _, _, _, _),
+             .memoryLevel(let id, _, _, _, _), .memory(let id, _, _, _, _, _),
+             .trailsLevel(let id, _, _, _, _), .trails(let id, _, _, _, _, _),
+             .debugCognitiveTasks(let id, _), .debugGoNoGoDifficulty(let id, _),
+             .debugGoNoGo(let id, _, _), .debugNBackLevel(let id, _),
+             .debugNBack(let id, _, _), .debugMemoryLevel(let id, _),
+             .debugMemory(let id, _, _), .debugTrailsLevel(let id, _),
+             .debugTrails(let id, _, _), .quickSession(let id, _, _, _, _),
+             .summary(let id, _), .recordingReview(let id, _),
+             .liveBrainView(let id, _, _, _), .trendReview(let id, _): id
+        }
+    }
 }
 
 struct ContentView: View {
@@ -43,8 +64,15 @@ struct ContentView: View {
     @Query(sort: \ParticipantProfile.name) private var profiles: [ParticipantProfile]
     @Query(sort: \ParticipantSession.startedAt) private var participantSessions: [ParticipantSession]
     @Query(sort: \RecordingSession.startedAt) private var recordings: [RecordingSession]
+    @Query(sort: \HydroShotDrinkLog.loggedAt) private var drinkLogs: [HydroShotDrinkLog]
     @State private var path: [AppRoute] = []
     @State private var sessionErrorMessage: String?
+
+    private var badgeCatalog: [UUID: [ProfileBadge]] {
+        Dictionary(uniqueKeysWithValues: profiles.map { profile in
+            (profile.id, ProfileBadgeSummary(profileID: profile.id, recordings: recordings, drinks: drinkLogs).featured)
+        })
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -54,6 +82,7 @@ struct ContentView: View {
                 logDrink: { path.append(.drinkProfiles) }
             )
             .navigationDestination(for: AppRoute.self) { route in
+                Group {
                 switch route {
                 case .profiles:
                     ProfilePickerScreen { profile in
@@ -75,13 +104,12 @@ struct ContentView: View {
                 case .review:
                     FullReviewDashboardScreen(
                         openProfile: { profileID in path.append(.profile(profileID)) },
-                        selectSession: { profileID in path.append(.sessionReviewSelection(profileID)) },
+                        collectData: { profileID in
+                            path.append(profileID.map { .devices($0) } ?? .profiles)
+                        },
+                        openRecording: { profileID, recordingID in path.append(.recordingReview(profileID, recordingID)) },
                         returnWelcome: { path.removeAll() }
                     )
-                case .sessionReviewSelection(let profileID):
-                    SessionReviewSelectionScreen(profileID: profileID) { sessionID in
-                        path.append(.trendReview(profileID, sessionID))
-                    }
                 case .devices(let profileID):
                     if let profile = profile(withID: profileID) {
                         DeviceSelectionScreen(
@@ -470,8 +498,9 @@ struct ContentView: View {
                     } else {
                         missingProfile
                     }
-                case .summary(let profileID, let sessionID):
+                case .summary(let profileID, let sessionID), .recordingReview(let profileID, let sessionID):
                     if let profile = profile(withID: profileID) {
+                        let isReview = if case .recordingReview = route { true } else { false }
                         SessionSummaryScreen(
                             profile: profile,
                             sessionID: sessionID,
@@ -497,15 +526,28 @@ struct ContentView: View {
                                     session.qualityWarning
                                 ))
                             },
-                            runAnotherScan: { returnToSessionMode(profileID: profileID) },
-                            showFeature: { path.append(.placeholder($0)) },
-                            returnHome: { path.removeAll() }
+                            runAnotherScan: { recording in
+                                if path.contains(where: {
+                                    if case .sessionMode(let id, _, _, _, _) = $0 { return id == profileID }
+                                    return false
+                                }) {
+                                    returnToSessionMode(profileID: profileID)
+                                } else {
+                                    selectOrCreateSession(
+                                        profileID: profileID, device: recording.device,
+                                        qualityPassed: false, qualityWarning: "Check device contact before starting another recording."
+                                    )
+                                }
+                            },
+                            returnHome: { path.removeAll() },
+                            closeReview: isReview ? { if !path.isEmpty { path.removeLast() } } : nil
                         )
                     } else {
                         missingProfile
                     }
                 case .liveBrainView(let profileID, let participantSessionID, let sessionDay, let device):
                     if let profile = profile(withID: profileID) {
+                        let context = liveQualityContext(profileID: profileID, device: device)
                         LiveBrainView(
                             profileID: profileID,
                             profileName: profile.name,
@@ -514,22 +556,37 @@ struct ContentView: View {
                             device: device,
                             returnWelcome: { path.removeAll() },
                             runAnotherScan: {
-                                returnToSessionMode(profileID: profileID, sessionID: participantSessionID)
-                            }
+                                if path.contains(where: {
+                                    if case .sessionMode(let id, _, _, _, _) = $0 { return id == profileID }
+                                    return false
+                                }) {
+                                    returnToSessionMode(profileID: profileID, sessionID: participantSessionID)
+                                } else {
+                                    selectOrCreateSession(
+                                        profileID: profileID, device: device,
+                                        qualityPassed: context.passed, qualityWarning: context.warning
+                                    )
+                                }
+                            },
+                            openTrends: { path.append(.review) },
+                            openProfile: { path.append(.profile(profileID)) },
+                            qualityPassed: context.passed,
+                            qualityWarning: context.warning
                         )
                     } else {
                         missingProfile
                     }
                 case .trendReview(let profileID, let sessionID):
                     if let profile = profile(withID: profileID) {
-                        HealthDashboardScreen(
-                            mode: .trend(profileID: profileID, sessionID: sessionID),
-                            profileName: profile.name,
-                            returnWelcome: { path.removeAll() },
-                            runAnotherScan: hasSessionModeRoute(profileID: profileID, sessionID: sessionID)
-                                ? { returnToSessionMode(profileID: profileID, sessionID: sessionID) }
-                                : nil,
-                            onSessionDeleted: { path = [.review] }
+                        FullReviewDashboardScreen(
+                            profileID: profile.id,
+                            sessionID: sessionID,
+                            openProfile: { path.append(.profile($0)) },
+                            collectData: { selectedProfileID in
+                                path.append(selectedProfileID.map { .devices($0) } ?? .profiles)
+                            },
+                            openRecording: { profileID, recordingID in path.append(.recordingReview(profileID, recordingID)) },
+                            returnWelcome: { path.removeAll() }
                         )
                     } else {
                         missingProfile
@@ -545,8 +602,11 @@ struct ContentView: View {
                 case .placeholder(let title):
                     FeaturePlaceholderScreen(title: title)
                 }
+                }
+                .environment(\.badgeProfileID, route.profileID)
             }
         }
+        .environment(\.profileBadgeCatalog, badgeCatalog)
         .tint(AppPalette.cyan)
         .preferredColorScheme(.dark)
         .alert("Session setup", isPresented: Binding(
@@ -569,6 +629,16 @@ struct ContentView: View {
 
     private func profile(withID id: UUID) -> ParticipantProfile? {
         profiles.first { $0.id == id }
+    }
+
+    private func liveQualityContext(profileID: UUID, device: CaptureDevice) -> (passed: Bool, warning: String) {
+        for route in path.reversed() {
+            if case .sessionMode(let id, _, let selectedDevice, let passed, let warning) = route,
+               id == profileID, selectedDevice == device {
+                return (passed, warning)
+            }
+        }
+        return (false, "Live view was opened from review without a new contact check.")
     }
 
     private func returnToSessionMode(profileID: UUID, sessionID: UUID? = nil) {
@@ -664,9 +734,8 @@ private struct WelcomeScreen: View {
             AppPalette.background.ignoresSafeArea()
             ScrollView {
                 VStack(spacing: 20) {
+                    BrainBrandHeader()
                     VStack(spacing: 5) {
-                        Text("Brain Viewer")
-                            .font(.largeTitle.bold())
                         Text("A clearer picture of your brain health")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
@@ -696,7 +765,7 @@ private struct WelcomeScreen: View {
                     .buttonStyle(SecondaryActionStyle())
 
                     Button(action: logDrink) {
-                        Label("Log Brain Wave", systemImage: "cup.and.saucer")
+                        Label("Log Brain Wave Drink", systemImage: "cup.and.saucer")
                             .font(.headline)
                             .frame(maxWidth: .infinity)
                             .padding()
@@ -770,7 +839,7 @@ private struct ProfilePickerScreen: View {
                                         .font(.title2)
                                         .foregroundStyle(AppPalette.cyan)
                                     VStack(alignment: .leading) {
-                                        Text(profile.name).font(.headline)
+                                        ProfileNameLabel(name: profile.name, profileID: profile.id).font(.headline)
                                         Text("Created \(profile.createdAt.formatted(date: .abbreviated, time: .omitted))")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
@@ -866,9 +935,15 @@ private struct ProfileDetailScreen: View {
     @State private var showingFileConfirmation = false
     @State private var showingError = false
     @State private var errorMessage = ""
+    @StateObject private var localTransfer = LocalProfileTransfer()
+    @State private var showingLocalTransfer = false
 
     private var profileSessions: [RecordingSession] {
         sessions.filter { $0.profileID == profile.id }
+    }
+
+    private var recordingSummary: ProfileRecordingSummary {
+        ProfileRecordingSummary(recordings: profileSessions)
     }
 
     private var sessionDurationTotals: [Double] {
@@ -894,9 +969,13 @@ private struct ProfileDetailScreen: View {
             AppPalette.background.ignoresSafeArea()
             Form {
                 Section("Profile") {
-                    TextField("Name", text: $editedName)
-                        .textInputAutocapitalization(.words)
-                        .autocorrectionDisabled()
+                    HStack {
+                        TextField("Name", text: $editedName)
+                            .textInputAutocapitalization(.words)
+                            .autocorrectionDisabled()
+                        ProfileBadgeIcons(profileID: profile.id)
+                    }
+                    streakSummary
                     LabeledContent("Created") {
                         Text(profile.createdAt.formatted(date: .long, time: .shortened))
                             .foregroundStyle(.secondary)
@@ -913,6 +992,53 @@ private struct ProfileDetailScreen: View {
                     LabeledContent("Average session duration", value: formattedDuration(averageDuration))
                 }
 
+                Section("Recording Totals") {
+                    LabeledContent("Total scans", value: "\(recordingSummary.totalScans)")
+                    LabeledContent("Total recording time", value: ProfileRecordingSummary.formattedDuration(recordingSummary.totalSeconds))
+                    LabeledContent("Days with at least one scan", value: "\(recordingSummary.activeDays)")
+                }
+
+                Section("Your Earned Badges") {
+                    ProfileBadgeCollection(summary: ProfileBadgeSummary(
+                        profileID: profile.id, recordings: profileSessions, drinks: drinkLogs
+                    ))
+                }
+
+                Section {
+                    LabeledContent(
+                        recordingSummary.estimatedLiveScans > 0 ? "Live recordings (estimated)" : "Live recordings",
+                        value: "\(recordingSummary.liveScans)"
+                    )
+                    LabeledContent(
+                        recordingSummary.estimatedQuickScans > 0 ? "2-minute scans (estimated)" : "2-minute scans",
+                        value: "\(recordingSummary.quickScans)"
+                    )
+                    LabeledContent("Cognitive tests with device", value: "\(recordingSummary.cognitiveWithDevice)")
+                    LabeledContent("Cognitive tests without device", value: "\(recordingSummary.cognitiveWithoutDevice)")
+                    if recordingSummary.unclassifiedScans > 0 {
+                        LabeledContent("Type unavailable", value: "\(recordingSummary.unclassifiedScans)")
+                    }
+                } header: {
+                    Text("Scan Types")
+                } footer: {
+                    if recordingSummary.estimatedLiveScans + recordingSummary.estimatedQuickScans > 0 {
+                        Text("Older scans have no saved type. Non-cognitive scans lasting 115–125 seconds are estimated as 2-minute scans; other durations as live recordings. New scans have an explicit type.")
+                    }
+                }
+
+                Section {
+                    Button {
+                        showingLocalTransfer = true
+                    } label: {
+                        Label("Transfer Data to Local Computer", systemImage: "wifi")
+                    }
+                    .disabled(!localTransfer.wifiAvailable)
+                } footer: {
+                    Text(localTransfer.wifiAvailable
+                         ? "Download only this profile's data from a computer on the same trusted private Wi-Fi. No cloud server or computer app is needed."
+                         : "Only works when connected to a local Wi-Fi network. Connect the iPhone to your home Wi-Fi to enable transfer.")
+                }
+
                 Section {
                     Button("Delete profile", role: .destructive) {
                         showingDeleteConfirmation = true
@@ -926,6 +1052,12 @@ private struct ProfileDetailScreen: View {
         .navigationTitle("Profile")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { editedName = profile.name }
+        .sheet(isPresented: $showingLocalTransfer) {
+            ProfileTransferView(
+                profile: profile, recordings: profileSessions, sessions: participantSessions,
+                drinks: drinkLogs, transfer: localTransfer
+            )
+        }
         .confirmationDialog(
             "Delete \(profile.name)?",
             isPresented: $showingDeleteConfirmation,
@@ -958,6 +1090,25 @@ private struct ProfileDetailScreen: View {
         } message: {
             Text(errorMessage)
         }
+    }
+
+    private var streakSummary: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Current Daily Streak").font(.headline)
+            Label(
+                "\(recordingSummary.streakDays)-day streak",
+                systemImage: recordingSummary.streakDays > 0 ? "flame.fill" : "calendar"
+            )
+            .font(.title2.bold())
+            .foregroundStyle(recordingSummary.streakDays > 0 ? .orange : AppPalette.cyan)
+            Text(recordingSummary.streakMessage).font(.subheadline)
+            if recordingSummary.streakDays > 0 {
+                Text(recordingSummary.recordedToday ? "Includes today's recording." : "Consecutive days through yesterday.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Text("Any saved recording counts, including cognitive tasks without a device.")
+                .font(.caption2).foregroundStyle(.secondary)
+        }.padding(.vertical, 8)
     }
 
     private func saveName() {

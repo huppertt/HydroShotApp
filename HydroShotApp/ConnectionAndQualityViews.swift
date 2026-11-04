@@ -58,7 +58,7 @@ struct DeviceSelectionScreen: View {
                 VStack(alignment: .leading, spacing: 18) {
                     Text("Choose a device")
                         .font(.largeTitle.bold())
-                    Text("Profile: \(profile.name)")
+                    ProfileNameLabel(name: profile.name, profileID: profile.id, prefix: "Profile: ")
                         .foregroundStyle(.secondary)
 
                     ForEach(availableDevices) { device in
@@ -580,7 +580,7 @@ struct SessionModeScreen: View {
             VStack(spacing: 22) {
                 Text("What would you like to do today?")
                     .font(.largeTitle.bold())
-                Text("\(profile.name) · \(device.title)")
+                ProfileNameLabel(name: profile.name, profileID: profile.id, suffix: " · \(device.title)")
                     .foregroundStyle(.secondary)
                 DeviceBatteryStatusView(device: device)
                 Button(action: onQuickSession) {

@@ -550,9 +550,9 @@ struct SessionSummaryScreen: View {
     let openProfile: () -> Void
     let openDrinkLog: () -> Void
     let runAnotherQuickScan: (RecordingSession) -> Void
-    let runAnotherScan: () -> Void
-    let showFeature: (String) -> Void
+    let runAnotherScan: (RecordingSession) -> Void
     let returnHome: () -> Void
+    var closeReview: (() -> Void)? = nil
 
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \RecordingSession.startedAt) private var allSessions: [RecordingSession]
@@ -561,9 +561,11 @@ struct SessionSummaryScreen: View {
     @State private var showingCalibrationResult = false
     @State private var calibrationMessage = ""
     @State private var loggedDrinkFromSummary = false
+    @State private var selectedRecordingID: UUID?
+    @State private var brainMeasurement: BrainSummaryMeasurement = .flow
 
     private var currentSession: RecordingSession? {
-        allSessions.first { $0.id == sessionID }
+        allSessions.first { $0.id == (selectedRecordingID ?? sessionID) && $0.profileID == profile.id }
     }
 
     private var isTedProfile: Bool {
@@ -572,17 +574,10 @@ struct SessionSummaryScreen: View {
     }
 
     private var sessionsToday: [RecordingSession] {
-        guard let currentSession else { return [] }
-        return allSessions
-            .filter {
-                guard $0.profileID == profile.id else { return false }
-                if let participantSessionID = currentSession.participantSessionID {
-                    return $0.participantSessionID == participantSessionID
-                }
-                return $0.participantSessionID == nil &&
-                    Calendar.current.isDate($0.startedAt, inSameDayAs: currentSession.startedAt)
-            }
-            .sorted { $0.startedAt < $1.startedAt }
+        guard let anchor = allSessions.first(where: { $0.id == sessionID && $0.profileID == profile.id }) else { return [] }
+        return HealthDashboardMode.dailyScans(
+            profileID: profile.id, sessionID: anchor.id, scans: allSessions, participantSessions: []
+        )
     }
 
     private var hasDrinkToday: Bool {
@@ -598,15 +593,21 @@ struct SessionSummaryScreen: View {
             AppPalette.background.ignoresSafeArea()
             ScrollView {
                 VStack(spacing: 18) {
+                    if let closeReview {
+                        Button(action: closeReview) {
+                            Label("Back to Daily Trends", systemImage: "chevron.left")
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     if let currentSession {
-                        Text("Session summary")
+                        Text("Recording Summary")
                             .font(.largeTitle.bold())
-                        Text("\(profile.name) · \(currentSession.startedAt.formatted(date: .abbreviated, time: .shortened))")
+                        ProfileNameLabel(name: profile.name, profileID: profile.id,
+                                         suffix: " · \(currentSession.startedAt.formatted(date: .abbreviated, time: .shortened))")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
 
                         brainAndMetrics(for: currentSession)
-                        drinkFollowup
+                        if closeReview == nil { drinkFollowup }
                         sessionTimeline
                         sessionBrains
                     } else {
@@ -617,52 +618,6 @@ struct SessionSummaryScreen: View {
                         )
                     }
 
-                    HStack(spacing: 0) {
-                        Button {
-                            if let currentSession {
-                                openLiveBrainView(
-                                    currentSession.participantSessionID,
-                                    currentSession.participantSessionID == nil ? currentSession.startedAt : nil,
-                                    currentSession.device
-                                )
-                            }
-                        } label: {
-                            VStack(spacing: 5) {
-                                Image(systemName: "brain.head.profile").font(.title3)
-                                Text("Live").font(.caption)
-                            }
-                            .foregroundStyle(AppPalette.cyan)
-                            .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.plain)
-                        Button {
-                            openTrendReview(currentSession?.participantSessionID ?? currentSession?.id ?? sessionID)
-                        } label: {
-                            VStack(spacing: 5) {
-                                Image(systemName: "chart.xyaxis.line").font(.title3)
-                                Text("Trends").font(.caption)
-                            }
-                            .foregroundStyle(AppPalette.cyan)
-                            .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.plain)
-                        Button(action: openProfile) {
-                            VStack(spacing: 5) {
-                                Image(systemName: "person.crop.circle").font(.title3)
-                                Text("Profile").font(.caption)
-                            }
-                            .foregroundStyle(AppPalette.cyan)
-                            .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(.vertical, 10)
-                    .background(AppPalette.card, in: RoundedRectangle(cornerRadius: 16))
-
-                    PostScanNavigationActions(
-                        runAnotherScan: currentSession == nil ? nil : runAnotherScan,
-                        returnWelcome: returnHome
-                    )
                 }
                 .padding()
                 .frame(maxWidth: 760)
@@ -670,6 +625,36 @@ struct SessionSummaryScreen: View {
             }
         }
         .navigationBarBackButtonHidden()
+        .toolbar(.hidden, for: .navigationBar)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            BrainBrandHeader().padding().background(AppPalette.background)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                SendSummaryReportButton(enabled: currentSession != nil) {
+                    try SummaryReportDocument.make(
+                        scope: .recording(currentSession?.id ?? sessionID),
+                        profileID: profile.id, profileName: profile.name,
+                        recordings: allSessions, participantSessions: [], drinks: drinkLogs
+                    )
+                }
+                SummaryBottomNavigation(
+                    home: returnHome,
+                    trends: { openTrendReview(currentSession?.participantSessionID ?? currentSession?.id ?? sessionID) },
+                    live: {
+                        if let currentSession {
+                            openLiveBrainView(
+                                currentSession.participantSessionID,
+                                currentSession.participantSessionID == nil ? currentSession.startedAt : nil,
+                                currentSession.device
+                            )
+                        }
+                    },
+                    sessions: { if let currentSession { runAnotherScan(currentSession) } },
+                    profile: openProfile
+                )
+            }
+        }
         .confirmationDialog(
             "Set a provisional optical calibration?",
             isPresented: $showingCalibrationConfirmation,
@@ -699,7 +684,7 @@ struct SessionSummaryScreen: View {
                     loggedDrinkFromSummary = true
                     openDrinkLog()
                 }) {
-                    Label("Log Brain Wave", systemImage: "cup.and.saucer")
+                    Label("Log Brain Wave Drink", systemImage: "cup.and.saucer")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding()
@@ -724,52 +709,60 @@ struct SessionSummaryScreen: View {
 
     private func brainAndMetrics(for session: RecordingSession) -> some View {
         let metrics = session.summaryMetrics
-        let intakeMetrics = sessionsToday.first?.summaryMetrics ?? metrics
         return VStack(spacing: 12) {
-            HStack(alignment: .top, spacing: 14) {
-                ZStack {
-                    ColorfulBrainIllustration(metrics: SummaryBrainMetrics(metrics, intake: intakeMetrics))
-                }
-                .frame(maxWidth: .infinity)
-                .accessibilityLabel("Brain color intensity reflects measured session metrics when available")
-                .overlay(alignment: .bottom) {
-                    Text("Illustration only")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .padding(5)
-                        .background(AppPalette.background.opacity(0.8), in: Capsule())
-                        .offset(y: 14)
-                }
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(session.device.title)
-                        .font(.headline)
-                    Text("Recorded \(Int(session.durationSeconds.rounded())) seconds")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                    metricRow("Heart rate", value: formatted(metrics?.heartRateBPM, suffix: "bpm"), color: AppPalette.cyan)
-                    metricRow("Tissue oxygen saturation", value: formatted(metrics?.tissueOxygenSaturationPercent, suffix: "%"), color: .blue)
-                    metricRow("Cerebral blood flow", value: formatted(metrics?.cerebralBloodFlowAU, suffix: "a.u."), color: AppPalette.green)
-                    if session.device.includesEEG {
-                        metricRow("Alpha / delta power", value: formatted(metrics?.alphaToDeltaRatio, suffix: "ratio"), color: .purple)
-                        metricRow("Beta / delta power", value: formatted(metrics?.betaToDeltaRatio, suffix: "ratio"), color: .yellow)
+            Text(session.device.title).font(.headline)
+            Text("Recorded \(Int(session.durationSeconds.rounded())) seconds")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack(alignment: .center, spacing: 14) {
+                VStack(spacing: 14) {
+                    summaryBrain(.flow, metrics: metrics)
+                    summaryBrain(.tissueOxygen, metrics: metrics)
+                }.frame(maxWidth: .infinity)
+                metricGroup("Cerebral Vascular Health", color: .purple) {
+                    metricRow("Brain Tissue Oxygenation", value: formatted(metrics?.tissueOxygenSaturationPercent, suffix: "%"), color: .cyan)
+                    metricRow("Blood flow", value: formatted(metrics?.cerebralBloodFlowAU, suffix: "a.u."), color: AppPalette.green)
+                    metricRow("HbO₂", value: formatted(metrics?.hbo2Micromolar, suffix: "µM"), color: .red)
+                    metricRow("HbR", value: formatted(metrics?.hbrMicromolar, suffix: "µM"), color: .blue)
+                }.frame(maxWidth: .infinity)
+            }
+            if session.device.includesEEG {
+                if let message = session.eegUnavailableMessage {
+                    VStack(spacing: 6) {
+                        Text("EEG").font(.subheadline.bold()).foregroundStyle(.teal)
+                        UnavailableEEGView(message: message)
                     }
-                    if isTedProfile {
-                        metricRow("Heart-rate variability (RMSSD)", value: formatted(metrics?.hrvRMSSDMilliseconds, suffix: "ms"), color: AppPalette.cyan)
-                        metricRow("Blood oxygen saturation (estimate)", value: formatted(metrics?.bloodOxygenSaturationPercent, suffix: "%"), color: .red)
-                        metricRow("HbO₂", value: formatted(metrics?.hbo2Micromolar, suffix: "µM"), color: .red)
-                        metricRow("HbR", value: formatted(metrics?.hbrMicromolar, suffix: "µM"), color: .blue)
-                        if session.device.includesEEG, let artifactFraction = metrics?.eegArtifactFraction {
-                            metricRow("EEG artifact rejected", value: formatted(artifactFraction * 100, suffix: "%"), color: .secondary)
-                        }
+                    .padding(10)
+                } else {
+                    HStack(alignment: .center, spacing: 14) {
+                        summaryBrain(.eeg, metrics: metrics).frame(maxWidth: .infinity)
+                        metricGroup("Neural Activity", color: .teal) {
+                            metricRow("Alpha / beta ratio", value: BrainSummaryMeasurement.eeg.formatted(metrics?.alphaBetaRatio), color: .teal)
+                            metricRow("Alpha / delta power", value: formatted(metrics?.alphaToDeltaRatio, suffix: "ratio"), color: .purple)
+                            metricRow("Beta / delta power", value: formatted(metrics?.betaToDeltaRatio, suffix: "ratio"), color: .yellow)
+                            if let artifactFraction = metrics?.eegArtifactFraction {
+                                metricRow("EEG artifact rejected", value: formatted(artifactFraction * 100, suffix: "%"), color: .secondary)
+                            }
+                        }.frame(maxWidth: .infinity)
                     }
                 }
             }
-            Text(session.summaryError.map { "Some summary metrics could not be calculated: \($0)" }
-                 ?? (isTedProfile
-                     ? "Metrics are estimates. Absolute HbO₂/HbR and tissue oxygen use provisional on-head calibration. Values are not clinically validated."
-                     : "Values are estimates from this recording."))
+            HStack(alignment: .center, spacing: 14) {
+                Image(systemName: "heart.fill")
+                    .font(.system(size: 76)).foregroundStyle(.red)
+                    .shadow(color: .red.opacity(0.25), radius: 12)
+                    .frame(maxWidth: .infinity, minHeight: 135)
+                    .accessibilityLabel("Heart illustration for cardiovascular health")
+                metricGroup("Cardiovascular Health", color: AppPalette.cyan) {
+                    metricRow("Heart rate", value: formatted(metrics?.heartRateBPM, suffix: "bpm"), color: AppPalette.cyan)
+                    metricRow("Heart Rate Variability", value: formatted(metrics?.hrvRMSSDMilliseconds, suffix: "ms"), color: AppPalette.cyan)
+                    metricRow("Blood oxygen saturation", value: formatted(metrics?.bloodOxygenSaturationPercent, suffix: "%"), color: .red)
+                }.frame(maxWidth: .infinity)
+            }
+            if let summaryError = session.summaryError {
+                Label("Some summary metrics could not be calculated: \(summaryError)", systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(AppPalette.warning)
+            }
+            Text("Values are not clinically validated. This device has not been approved by the U.S. Food and Drug Administration (FDA). It is intended for general wellness use only and is not intended to diagnose, treat, cure, mitigate, or prevent any disease or disorder.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -800,9 +793,21 @@ struct SessionSummaryScreen: View {
         .clipShape(RoundedRectangle(cornerRadius: 18))
     }
 
+    private func summaryBrain(_ measurement: BrainSummaryMeasurement, metrics: SessionSummaryMetrics?) -> some View {
+        let value = measurement.value(in: metrics)
+        let level = measurement.level(for: value)
+        return VStack(spacing: 4) {
+            Text(measurement.title).font(.caption.weight(.semibold))
+                .foregroundStyle(measurement.color).multilineTextAlignment(.center)
+            FrontalBrainImage(leftLevel: level, rightLevel: level).frame(height: 135)
+            Text(measurement.formatted(value)).font(.caption.bold()).foregroundStyle(measurement.color)
+        }
+        .accessibilityLabel("\(measurement.title), whole-recording estimate \(measurement.formatted(value))")
+    }
+
     private var sessionTimeline: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Today’s sessions")
+            Text("Today's recordings")
                 .font(.headline)
             if sessionsToday.isEmpty {
                 Text("No sessions from this day were found.")
@@ -814,10 +819,10 @@ struct SessionSummaryScreen: View {
                         ForEach(Array(sessionsToday.enumerated()), id: \.element.id) { index, session in
                             VStack(spacing: 6) {
                                 Circle()
-                                    .fill(session.id == sessionID ? AppPalette.cyan : AppPalette.green)
-                                    .frame(width: session.id == sessionID ? 14 : 10)
+                                    .fill(session.id == currentSession?.id ? AppPalette.cyan : AppPalette.green)
+                                    .frame(width: session.id == currentSession?.id ? 14 : 10)
                                 Text(timelineLabel(index: index, session: session))
-                                    .font(.caption.weight(session.id == sessionID ? .bold : .regular))
+                                    .font(.caption.weight(session.id == currentSession?.id ? .bold : .regular))
                                 Text(session.startedAt.formatted(date: .omitted, time: .shortened))
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
@@ -835,52 +840,63 @@ struct SessionSummaryScreen: View {
     }
 
     private var sessionBrains: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let measurements = BrainSummaryMeasurement.allCases.filter {
+            $0 != .eeg || sessionsToday.contains(where: { $0.device.includesEEG })
+        }
+        return VStack(alignment: .leading, spacing: 10) {
             Text("Brain images from today")
                 .font(.headline)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ForEach(sessionsToday) { session in
-                        VStack(spacing: 6) {
-                            ColorfulBrainIllustration(
-                                metrics: SummaryBrainMetrics(
-                                    session.summaryMetrics,
-                                    intake: sessionsToday.first?.summaryMetrics
-                                )
-                            )
-                            .frame(width: 130, height: 110)
-                            Text(session.id == sessionID ? "Current" : timelineLabel(
-                                index: sessionsToday.firstIndex(where: { $0.id == session.id }) ?? 0,
-                                session: session
-                            ))
-                            .font(.caption)
-                        }
-                        .padding(8)
-                        .background(session.id == sessionID ? AppPalette.cyan.opacity(0.14) : AppPalette.card)
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
-                    }
+            Picker("Brain measurement", selection: $brainMeasurement) {
+                ForEach(measurements) { measurement in
+                    Text(measurement.shortTitle).tag(measurement)
                 }
             }
+            .pickerStyle(.segmented)
+            BrainRecordingStrip(
+                observations: sessionsToday.filter { brainMeasurement != .eeg || $0.device.includesEEG }.map {
+                    BrainValueObservation(
+                        id: $0.id, date: $0.startedAt, value: brainMeasurement.value(in: $0.summaryMetrics),
+                        unavailableMessage: brainMeasurement == .eeg ? $0.eegUnavailableMessage : nil
+                    )
+                },
+                title: brainMeasurement.title, color: brainMeasurement.color, brainHeight: 110,
+                selectedID: currentSession?.id,
+                level: brainMeasurement.level, formatted: brainMeasurement.formatted,
+                select: closeReview == nil ? nil : { selectedRecordingID = $0 }
+            )
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func metricRow(_ title: String, value: String, color: Color) -> some View {
-        HStack(spacing: 7) {
-            Circle().fill(color).frame(width: 7, height: 7)
+        VStack(alignment: .leading, spacing: 5) {
             Text(title)
                 .font(.caption)
-                .lineLimit(2)
-            Spacer(minLength: 2)
+                .foregroundStyle(.white)
+                .fixedSize(horizontal: false, vertical: true)
             Text(value)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .font(.headline.monospacedDigit())
+                .foregroundStyle(color)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func metricGroup(
+        _ title: String, color: Color, @ViewBuilder content: () -> some View
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text(title).font(.subheadline.bold()).foregroundStyle(color)
+                .fixedSize(horizontal: false, vertical: true)
+            Divider().overlay(color.opacity(0.4))
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+        .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(color.opacity(0.65)))
     }
 
     private func formatted(_ value: Double?, suffix: String) -> String {
-        guard let value, value.isFinite else { return "—" }
-        return String(format: "%.1f %@", value, suffix)
+        BrainValueFormatting.string(value, suffix: suffix, decimals: suffix == "ratio" ? 2 : 1)
     }
 
     private func calibrateCurrentSession() {
@@ -926,17 +942,4 @@ struct SessionSummaryScreen: View {
         return "+\(elapsedMinutes) min"
     }
 
-    private func tabButton(_ title: String, icon: String) -> some View {
-        Button {
-            showFeature(title)
-        } label: {
-            VStack(spacing: 5) {
-                Image(systemName: icon).font(.title3)
-                Text(title).font(.caption)
-            }
-            .foregroundStyle(AppPalette.cyan)
-            .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.plain)
-    }
 }
