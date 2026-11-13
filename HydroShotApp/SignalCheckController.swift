@@ -8,7 +8,6 @@ struct SignalCheckResult {
     let passed: Bool
     let summary: String
     let channels: [(name: String, result: String, passed: Bool)]
-    var eegStreamDiagnostics: EEGStreamDiagnostics? = nil
 }
 
 /// Owns the timed hardware quality check shown before a capture session.
@@ -201,6 +200,7 @@ final class SignalCheckController: ObservableObject {
         var channels: [(name: String, result: String, passed: Bool)] = []
         var modalityPassed = true
         var lightWarning = false
+        var fnirsPassed = false
         if device.includesFNIRS {
             guard let first = sampleTimes.first, let last = sampleTimes.last, last > first else {
                 record(SignalCheckResult(
@@ -240,16 +240,20 @@ final class SignalCheckController: ObservableObject {
                 )
             }
             lightWarning = report.ambient?.isContaminated == true
-            modalityPassed = report.allGood && !lightWarning
+            fnirsPassed = report.allGood && !lightWarning
+            modalityPassed = fnirsPassed
             channels.append(contentsOf: report.channels.map {
                 ($0.channel.displayName, String(format: "%.1f dB", $0.cardiacSNRdB), $0.isGood)
             })
         }
         if device.includesEEG {
-            if let eegReport = EEGQualityEstimator.evaluate(samples: EEGManager.shared.eegdata),
+            if let eegReport = EEGQualityEstimator.evaluate(
+                samples: EEGManager.shared.eegdata,
+                hasValidFNIRS: fnirsPassed
+            ),
                let channel = eegReport.channel {
                 channels.append((
-                    "EEG channel",
+                    fnirsPassed ? "EEG channel (fNIRS-supported)" : "EEG channel",
                     String(
                         format: "SD %.0f · range %.0f · artifacts %.0f%% · %@",
                         channel.stdRawUnits,
@@ -273,8 +277,7 @@ final class SignalCheckController: ObservableObject {
         record(SignalCheckResult(
             passed: modalityPassed,
             summary: summary,
-            channels: channels,
-            eegStreamDiagnostics: device.includesEEG ? EEGManager.shared.streamDiagnostics : nil
+            channels: channels
         ))
         isChecking = false
     }

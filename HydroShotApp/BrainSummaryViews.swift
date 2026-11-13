@@ -111,6 +111,52 @@ struct BrainValueObservation: Identifiable {
     var unavailableMessage: String? = nil
 }
 
+enum RecordingStripVisualization {
+    case brain
+    case heart
+}
+
+struct SystemicHeartImage: View {
+    let level: Double?
+
+    private var intensity: Double {
+        guard let level, level.isFinite else { return 0 }
+        return min(1, max(0, level))
+    }
+
+    var body: some View {
+        let brightness = 0.16 + 0.84 * sqrt(intensity)
+        ZStack {
+            Image(systemName: "heart.fill")
+                .resizable()
+                .scaledToFit()
+                .foregroundStyle(
+                    LinearGradient(
+                        colors: [.green, .yellow, .orange, .red],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .blur(radius: 9)
+                .opacity(brightness * 0.75)
+                .scaleEffect(1.12)
+            Image(systemName: "heart.fill")
+                .resizable()
+                .scaledToFit()
+                .foregroundStyle(
+                    LinearGradient(
+                        colors: [.green, .yellow, .orange, .red],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .opacity(brightness)
+                .brightness((intensity - 0.5) * 0.22)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 struct UnavailableEEGView: View {
     let message: String
 
@@ -131,6 +177,7 @@ struct BrainRecordingStrip: View {
     let title: String
     let color: Color
     let brainHeight: CGFloat
+    var visualization: RecordingStripVisualization = .brain
     var selectedID: UUID?
     let level: (Double?) -> Double?
     let formatted: (Double?) -> String
@@ -168,8 +215,15 @@ struct BrainRecordingStrip: View {
             if let message = observation.unavailableMessage {
                 UnavailableEEGView(message: message).frame(width: max(110, brainHeight))
             } else {
-                FrontalBrainImage(leftLevel: intensity, rightLevel: intensity)
-                    .frame(width: brainHeight, height: brainHeight)
+                Group {
+                    switch visualization {
+                    case .brain:
+                        FrontalBrainImage(leftLevel: intensity, rightLevel: intensity)
+                    case .heart:
+                        SystemicHeartImage(level: intensity)
+                    }
+                }
+                .frame(width: brainHeight, height: brainHeight)
                 Text(formatted(observation.value)).font(.caption.weight(.semibold)).foregroundStyle(color)
             }
             Text(observation.date.formatted(date: .omitted, time: .standard))

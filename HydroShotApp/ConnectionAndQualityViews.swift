@@ -28,16 +28,10 @@ struct DeviceSelectionScreen: View {
     private var availableDevices: [CaptureDevice] {
         let hasMendi = mendi.isDeviceInRange || mendi.isConnected
         let hasSereniBrain = eeg.isDeviceInRange || eeg.isConnected
-        var devices: [CaptureDevice] = []
-        if hasMendi && hasSereniBrain {
-            devices.append(.mendiNIRS)
-            devices.append(.mendiEEG)
-            devices.append(.mendiSereniBrain)
-        } else if hasMendi {
-            devices.append(.mendiNIRS)
-        } else if hasSereniBrain {
-            devices.append(.mendiEEG)
-        }
+        var devices = mendiDeviceOptions(
+            mendiDetected: hasMendi,
+            sereniBrainDetected: hasSereniBrain
+        )
         if !muse.discoveredDevices.isEmpty || muse.connectedDeviceName != nil {
             // MuseKit's supported backend is Athena; legacy single-modality cases remain
             // decodable for existing recordings but are not new connection choices.
@@ -400,13 +394,6 @@ struct SignalQualityScreen: View {
                         .foregroundStyle(channel.passed ? AppPalette.green : AppPalette.warning)
                 }
                 .font(.caption)
-            }
-
-            if let diagnostics = result.eegStreamDiagnostics {
-                Text(diagnostics.summary)
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
 
             if result.passed {

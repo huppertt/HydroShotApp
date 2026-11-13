@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import MendiSereniBrainKit
 
 enum TaskGLMModality: String, Codable {
     case fnirs
@@ -374,14 +375,21 @@ enum TaskGLMAnalyzer {
         let windowSize = Int((sampleRate * 2).rounded())
         let hopSize = max(1, Int((sampleRate * 0.5).rounded()))
         guard sampleRate >= 64, windowSize >= 128, signal.values.count >= windowSize else { return [] }
+        let outlierDeviationFloor = signal.measure == "rawMuse" ? 100.0 : 10_000.0
+        let analysisValues = EEGSignalFilter.process(
+            signal.values,
+            sampleRateHz: sampleRate,
+            outlierDeviationFloor: outlierDeviationFloor
+        )
         var alphaTimes: [Double] = []
         var betaTimes: [Double] = []
         var alphaValues: [Double] = []
         var betaValues: [Double] = []
 
-        for start in stride(from: 0, through: signal.values.count - windowSize, by: hopSize) {
-            let segment = Array(signal.values[start..<(start + windowSize)])
-            guard usableEEGWindow(segment, usesMicrovolts: signal.measure == "rawMuse") else { continue }
+        for start in stride(from: 0, through: analysisValues.count - windowSize, by: hopSize) {
+            let rawSegment = Array(signal.values[start..<(start + windowSize)])
+            guard usableEEGWindow(rawSegment, usesMicrovolts: signal.measure == "rawMuse") else { continue }
+            let segment = Array(analysisValues[start..<(start + windowSize)])
             let mean = segment.reduce(0, +) / Double(segment.count)
             let tapered = segment.indices.map { index in
                 (segment[index] - mean) * (0.5 - 0.5 * cos(2 * .pi * Double(index) / Double(segment.count - 1)))

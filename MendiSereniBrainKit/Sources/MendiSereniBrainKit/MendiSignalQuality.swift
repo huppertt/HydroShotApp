@@ -9,13 +9,8 @@
 //  for the Mendi hardware in this app: only two wavelengths (no red/ambient) and three fNIRS
 //  channels total (left long, right long, one shared short-separation channel) instead of four.
 //
-//  EEG quality uses the same raw-amplitude standard-deviation approach the fNIRS_iOS app
-//  settled on for its Muse electrodes (a spectral theta-alpha/high-frequency power ratio was
-//  tried there first but found too noisy to threshold reliably over a single ~20s window). The
-//  Serenibrain headset here has a single forehead channel, so there's just one EEG electrode to
-//  grade instead of four. NOTE: the thresholds below are placeholders copied over structurally
-//  from the fNIRS_iOS app and are expected to be re-tuned from real recordings of this specific
-//  hardware.
+// The SereniBrain headset has one raw-ADC forehead channel. Muse EEG uses its separate MuseKit
+// quality path and is not affected by these device-specific thresholds.
 //
 
 import Foundation
@@ -550,38 +545,47 @@ public enum NIRSQualityEstimator {
 
 /// Computes `EEGQualityReport`s from a buffered raw single-channel EEG window.
 ///
-/// Mirrors the fNIRS_iOS app's finalized EEG-quality approach (raw-amplitude standard
-/// deviation, after a spectral power-ratio metric proved too noisy over a single ~20s window).
-/// The Serenibrain forehead channel is unscaled raw ADC counts in this app (no documented
-/// microvolt conversion), so these thresholds are in raw units and are placeholders pending
-/// calibration against real recordings.
+/// Amplitude-based quality estimates for SereniBrain's single forehead channel, in unscaled
+/// raw ADC units. A robust band-limited signal is evaluated; original recorded samples remain
+/// unchanged.
 public enum EEGQualityEstimator {
-    /// Provisional corrected signed-24-bit thresholds measured on the Serenibrain device.
-    /// These should be re-estimated across users and motion conditions before production lock-in.
-    /// Recent repeated 10-second checks on one stationary headset produced SDs from about
-    /// 2.5k to 7.5k raw units, so these values are not validated population cutoffs.
+    /// Strict thresholds used for EEG-only checks.
     static let excellentThresholdRawUnits = 500.0
-    /// A full-window SD above this value is poor; the separate artifact and peak-to-peak
-    /// rules below can also reject a window whose SD is lower.
     static let poorThresholdRawUnits = 3_500.0
     static let flatlineStdRawUnits = 10.0
     static let flatlinePeakToPeakRawUnits = 32.0
-    /// Keep the per-second variability gate aligned with the relaxed full-window SD cutoff,
-    /// otherwise sustained fair-level signal would still be rejected as artifact.
     static let artifactStdRawUnits = 3_500.0
     static let artifactPeakToPeakRawUnits = 10_000.0
     static let artifactSubwindowSize = 250
     static let minimumCleanWindowFraction = 0.5
 
-    public static func evaluate(samples: [Double]) -> EEGQualityReport? {
+    /// A less restrictive target is used only when fNIRS independently passes its contact and
+    /// ambient-light checks. The limits tolerate the SereniBrain's known larger residual drift
+    /// while still rejecting flatlines and windows dominated by gross excursions.
+    public static let fnirsBackedPoorThresholdRawUnits = 65_000.0
+    public static let fnirsBackedArtifactStdRawUnits = 65_000.0
+    public static let fnirsBackedArtifactPeakToPeakRawUnits = 350_000.0
+    public static let fnirsBackedMinimumCleanWindowFraction = 0.5
+
+    public static func evaluate(
+        samples: [Double],
+        hasValidFNIRS: Bool = false,
+        sampleRateHz: Double = EEGSignalFilter.defaultSampleRateHz
+    ) -> EEGQualityReport? {
         guard samples.count > 1 else { return nil }
-        let std = standardDeviation(samples)
-        let p2p = percentile(samples, 97.5) - percentile(samples, 2.5)
+        let processed = EEGSignalFilter.process(samples, sampleRateHz: sampleRateHz)
+        let std = standardDeviation(processed)
+        let p2p = percentile(processed, 97.5) - percentile(processed, 2.5)
         let flatline = std < flatlineStdRawUnits || p2p < flatlinePeakToPeakRawUnits
-        let artifactFraction = artifactFractionInWindow(samples)
+        let artifactFraction = artifactFractionInWindow(processed, hasValidFNIRS: hasValidFNIRS)
+        let poorThreshold = hasValidFNIRS ? fnirsBackedPoorThresholdRawUnits : poorThresholdRawUnits
+        let artifactPeakToPeak = hasValidFNIRS ? fnirsBackedArtifactPeakToPeakRawUnits : artifactPeakToPeakRawUnits
+        let minimumCleanFraction = hasValidFNIRS
+            ? fnirsBackedMinimumCleanWindowFraction
+            : minimumCleanWindowFraction
         let level: SignalQualityLevel
-        if flatline || artifactFraction > (1.0 - minimumCleanWindowFraction) ||
-            std > poorThresholdRawUnits || p2p >= artifactPeakToPeakRawUnits {
+        if flatline || artifactFraction > (1.0 - minimumCleanFraction) ||
+            std > poorThreshold || p2p >= artifactPeakToPeak {
             level = .poor
         } else if std < excellentThresholdRawUnits {
             level = .excellent
@@ -590,7 +594,7 @@ public enum EEGQualityEstimator {
         }
         return EEGQualityReport(
             excellentThresholdRawUnits: excellentThresholdRawUnits,
-            poorThresholdRawUnits: poorThresholdRawUnits,
+            poorThresholdRawUnits: poorThreshold,
             channel: EEGChannelQuality(
                 stdRawUnits: std,
                 peakToPeakRawUnits: p2p,
@@ -601,9 +605,16 @@ public enum EEGQualityEstimator {
         )
     }
 
-    private static func artifactFractionInWindow(_ samples: [Double]) -> Double {
+    private static func artifactFractionInWindow(
+        _ samples: [Double],
+        hasValidFNIRS: Bool
+    ) -> Double {
         let windowCount = samples.count / artifactSubwindowSize
         guard windowCount > 0 else { return 1.0 }
+        let artifactStd = hasValidFNIRS ? fnirsBackedArtifactStdRawUnits : artifactStdRawUnits
+        let artifactPeakToPeak = hasValidFNIRS
+            ? fnirsBackedArtifactPeakToPeakRawUnits
+            : artifactPeakToPeakRawUnits
         var rejected = 0
         for index in 0..<windowCount {
             let start = index * artifactSubwindowSize
@@ -611,7 +622,7 @@ public enum EEGQualityEstimator {
             let std = standardDeviation(segment)
             let p2p = percentile(segment, 97.5) - percentile(segment, 2.5)
             if std < flatlineStdRawUnits || p2p < flatlinePeakToPeakRawUnits ||
-                std > artifactStdRawUnits || p2p >= artifactPeakToPeakRawUnits {
+                std > artifactStd || p2p >= artifactPeakToPeak {
                 rejected += 1
             }
         }

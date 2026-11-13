@@ -5,7 +5,9 @@ import MuseKit
 @MainActor
 final class OpticalCalibrationTests: XCTestCase {
     private func withDefaults(_ body: () throws -> Void) throws {
-        let keys = [OpticalCalibrationStore.key(for: .mendiNIRS), OpticalCalibrationStore.key(for: .museFNIRS),
+        let keys = [OpticalCalibrationStore.key(for: .mendiNIRS),
+                    OpticalCalibrationStore.key(for: .mendiSereniBrain),
+                    OpticalCalibrationStore.key(for: .museFNIRS),
                     "HydroShotApp.opticalCalibration.mendiNIRS"]
         let original = keys.map { UserDefaults.standard.object(forKey: $0) }
         defer {
@@ -21,12 +23,19 @@ final class OpticalCalibrationTests: XCTestCase {
     func testDeviceFamiliesUseIndependentWavelengthMatchedDefaults() throws {
         try withDefaults {
             UserDefaults.standard.set(Data("invalid legacy calibration".utf8), forKey: "HydroShotApp.opticalCalibration.mendiNIRS")
-            for device in [CaptureDevice.mendiNIRS, .mendiSereniBrain] {
-                let calibration = try XCTUnwrap(OpticalCalibrationStore.load(for: device))
-                XCTAssertEqual(calibration.identifier, "paired-rest-20261104-v1-mendi")
-                XCTAssertEqual(Set(calibration.scatteringByWavelength.keys), ["660", "805"])
-                XCTAssertEqual(try XCTUnwrap(calibration.scattering(for: 660)), 0.02978205112274307, accuracy: 1e-14)
-            }
+            let mendi = try XCTUnwrap(OpticalCalibrationStore.load(for: .mendiNIRS))
+            XCTAssertEqual(mendi.identifier, "paired-rest-20261104-v1-mendi")
+            XCTAssertEqual(Set(mendi.scatteringByWavelength.keys), ["660", "805"])
+            XCTAssertEqual(try XCTUnwrap(mendi.scattering(for: 660)), 0.02978205112274307, accuracy: 1e-14)
+
+            let brainRecorder = try XCTUnwrap(OpticalCalibrationStore.load(for: .mendiSereniBrain))
+            XCTAssertEqual(brainRecorder.identifier, "brain-recorder-rest-20261112-v1")
+            XCTAssertEqual(Set(brainRecorder.scatteringByWavelength.keys), ["660", "805"])
+            XCTAssertEqual(try XCTUnwrap(brainRecorder.scattering(for: 660)), 0.028784340443536588, accuracy: 1e-14)
+            XCTAssertEqual(try XCTUnwrap(brainRecorder.scattering(for: 805)), 0.14227338582376714, accuracy: 1e-14)
+            XCTAssertNotEqual(brainRecorder.identifier, mendi.identifier)
+            XCTAssertNotEqual(brainRecorder.scatteringByWavelength, mendi.scatteringByWavelength)
+
             for device in [CaptureDevice.muse, .museFNIRS, .museFNIRSEEG] {
                 let calibration = try XCTUnwrap(OpticalCalibrationStore.load(for: device))
                 XCTAssertEqual(calibration.identifier, "paired-rest-20261104-v1-muse")
@@ -42,11 +51,15 @@ final class OpticalCalibrationTests: XCTestCase {
     func testOverridesStayWithinFamilyAndInvalidDataFailsExplicitly() throws {
         try withDefaults {
             let mendi = try XCTUnwrap(OpticalCalibrationStore.load(for: .mendiNIRS))
+            var brainRecorder = try XCTUnwrap(OpticalCalibrationStore.load(for: .mendiSereniBrain))
             var muse = try XCTUnwrap(OpticalCalibrationStore.load(for: .museFNIRS))
             muse.identifier = "synthetic-override"
             try OpticalCalibrationStore.save(muse, for: .museFNIRS)
             XCTAssertEqual(try OpticalCalibrationStore.load(for: .museFNIRSEEG)?.identifier, muse.identifier)
-            XCTAssertEqual(try OpticalCalibrationStore.load(for: .mendiSereniBrain)?.identifier, mendi.identifier)
+            brainRecorder.identifier = "synthetic-brain-recorder-override"
+            try OpticalCalibrationStore.save(brainRecorder, for: .mendiSereniBrain)
+            XCTAssertEqual(try OpticalCalibrationStore.load(for: .mendiSereniBrain)?.identifier, brainRecorder.identifier)
+            XCTAssertEqual(try OpticalCalibrationStore.load(for: .mendiNIRS)?.identifier, mendi.identifier)
             XCTAssertThrowsError(try OpticalCalibrationStore.save(mendi, for: .muse))
             XCTAssertThrowsError(try OpticalCalibrationStore.save(muse, for: .mendiNIRS))
             XCTAssertThrowsError(try OpticalCalibrationStore.save(muse, for: .museEEG))
@@ -57,6 +70,19 @@ final class OpticalCalibrationTests: XCTestCase {
             XCTAssertThrowsError(try OpticalCalibrationStore.save(partial, for: .museFNIRS))
             UserDefaults.standard.set(Data("corrupt".utf8), forKey: OpticalCalibrationStore.key(for: .muse))
             XCTAssertThrowsError(try OpticalCalibrationStore.load(for: .muse))
+        }
+    }
+
+    func testPreviouslySharedMendiOverrideMigratesToBrainRecorderOnly() throws {
+        try withDefaults {
+            var mendi = try XCTUnwrap(OpticalCalibrationStore.load(for: .mendiNIRS))
+            mendi.identifier = "legacy-shared-mendi-override"
+            try OpticalCalibrationStore.save(mendi, for: .mendiNIRS)
+
+            let migrated = try XCTUnwrap(OpticalCalibrationStore.load(for: .mendiSereniBrain))
+            XCTAssertEqual(migrated.identifier, mendi.identifier)
+            XCTAssertNotNil(UserDefaults.standard.data(forKey: OpticalCalibrationStore.key(for: .mendiSereniBrain)))
+            XCTAssertEqual(try OpticalCalibrationStore.load(for: .mendiNIRS)?.identifier, mendi.identifier)
         }
     }
 

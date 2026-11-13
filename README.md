@@ -136,8 +136,8 @@ Standalone Mendi uses its own battery: standard BLE Battery Level if exposed, ot
 the vendor ADC characteristic (`FC3EABB4-C6C4-49E6-922A-6E551C455AF5`). Its voltage-derived
 percentage maps 3.60–4.10 V to 0–100%, matching Mendi's documented app gauge. The standalone
 headset checked on November 4 exposed no standard Battery Service; 3,659 mV yielded 12%,
-matching the commercial app. The custom Mendi/SereniBrain hybrid continues to display only
-SereniBrain's battery percentage because that PCB controls its shared battery.
+matching the commercial app. Brain Recorder (NIRS-EEG) displays only the SereniBrain battery
+percentage because that PCB controls the hybrid's shared battery.
 
 ## Live Brain View
 
@@ -287,8 +287,9 @@ New fNIRS summaries and live oxygenation/hemoglobin estimates use independent Mu
 Athena and Mendi optical calibration defaults. Muse no longer borrows Mendi's
 805 nm coefficient for other wavelengths. Calibration is selected by hardware
 family, so Muse's supported modality aliases share its 730/850 nm coefficients;
-Mendi-only and Mendi/SereniBrain share Mendi's 660/805 nm coefficients. EEG-only
-and device-free sessions have no optical calibration.
+Mendi-only sessions use their 660/805 nm calibration, while the combined Brain
+Recorder has a separate 660/805 nm calibration. EEG-only and device-free sessions
+have no optical calibration.
 
 The November 4, 2026 comparison used sequential approximately ten-minute
 quiet-rest recordings. Every channel passed the initial check and all thirty
@@ -310,10 +311,29 @@ differences and the lack of independent cross-user validation must not be hidden
 
 The effective coefficients are 660: `0.02978205112274307`, 805:
 `0.19722386184108887` for Mendi, and 730: `0.22863329278992175`, 850:
-`0.2563792583031544` for Muse. Versioned family-specific override keys start with
-`HydroShotApp.opticalCalibration.pairedRest20261104`; legacy calibration keys are
-retained but do not override these new defaults. Manual future overrides must
-contain finite positive coefficients at both of that device's required wavelengths.
+`0.2563792583031544` for Muse. Mendi and Muse family-specific override keys start
+with `HydroShotApp.opticalCalibration.pairedRest20261104`; legacy calibration
+keys are retained but do not override those defaults. The Brain Recorder's
+November 12 calibration was fitted on the first five minutes of an approximately
+ten-minute recording with all NIRS quality windows passing, then checked on the
+remaining data.
+Its coefficients are 660:
+`0.028784340443536588`, 805: `0.14227338582376714`, stored under a separate
+`HydroShotApp.opticalCalibration.brainRecorder.20261112` key. A prior user override
+shared with Mendi is migrated to the Brain Recorder key on first use; subsequent
+changes are independent. The fitted values anchor to the same assumed 42/18
+micromolar reference and are provisional, not validated absolute concentrations.
+Manual future overrides must contain finite positive coefficients at both of that
+device's required wavelengths.
+
+The Brain Recorder EEG quality gate remains separate from MUSE's. Current
+Brain Recorder cutoffs are 3,500 raw units for standard deviation and 10,000 for
+the robust peak-to-peak range, with 250-sample artifact windows and at least half
+the subwindows required clean. The initial 10-second EEG check passed, but the
+longer resting recording contained sustained high-amplitude artifacts; it was not
+suitable to safely loosen or retune rejection thresholds. These raw-unit cutoffs
+remain provisional pending cleaner, artifact-labeled recordings across contact
+and motion conditions.
 
 The shared analyzer applies the new defaults to future quick scans, live
 recordings/previews, and cognitive-task rest summaries. Each new summary saves
@@ -452,17 +472,18 @@ analysis from a zero-valued estimate.
 
 ## Signal-quality notes
 
-SereniBrain EEG samples are decoded as signed 24-bit values and are currently treated as
-raw ADC units; the app has no documented conversion to microvolts. The EEG SD thresholds
-and artifact limits in `MendiSignalQuality.swift` are provisional, hardware-specific
-heuristics, not calibrated clinical cutoffs. The current full-window SD grades are
-excellent below 500 raw units, intermediate from 500 through 3,500, and poor above 3,500.
-Per-second artifact and peak-to-peak checks can still mark a window poor independently.
-Recent repeated checks showed large SD and artifact-fraction variation even when packet
-sizes and sample-counter continuity were mostly stable. BLE framing diagnostics can
-identify some transport anomalies, but a clean counter sequence does not establish that
-the physiological signal is good. Do not change the EEG start/stop command bytes without
-reliable protocol evidence.
+SereniBrain EEG samples are decoded as signed 24-bit values and remain stored as raw ADC
+units; the app has no documented conversion to microvolts. Derived EEG analysis for
+SereniBrain and MUSE uses a robust local-median despiker followed by a zero-phase 1 Hz
+high-pass and 35 Hz low-pass; MUSE's existing quality checks and contact thresholds remain
+unchanged. The SereniBrain EEG-only quality gate retains
+its strict 3,500-unit SD, 10,000-unit peak-to-peak, and 50% clean-window targets. If all
+fNIRS channels pass and room-light contamination is absent, the combined-device check uses a
+provisional, more tolerant 65,000-unit SD, 350,000-unit peak-to-peak, and 50% clean-window
+target. These device-specific raw-unit limits are heuristics, not calibrated clinical
+cutoffs; the relaxed target is not used when fNIRS is missing or fails. Raw samples are
+preserved for review.
+Do not change the EEG start/stop command bytes without reliable protocol evidence.
 
 The app is intended for informational wellness and research use, not to diagnose, treat,
 cure, or prevent disease.

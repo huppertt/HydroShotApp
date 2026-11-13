@@ -21,9 +21,9 @@ enum CaptureDevice: String, CaseIterable, Identifiable, Codable {
 
     var title: String {
         switch self {
-        case .mendiNIRS: "fNIRS device"
-        case .mendiEEG: "EEG device"
-        case .mendiSereniBrain: "Custom fNIRS-EEG device"
+        case .mendiNIRS: "Brain Recorder (NIRS ONLY)"
+        case .mendiEEG: "Brain Recorder (EEG ONLY)"
+        case .mendiSereniBrain: "Brain Recorder (NIRS-EEG)"
         case .muse, .museFNIRSEEG: "MUSE fNIRS-EEG device"
         case .museFNIRS: "MUSE fNIRS device"
         case .museEEG: "MUSE EEG device"
@@ -59,6 +59,15 @@ enum CaptureDevice: String, CaseIterable, Identifiable, Codable {
         case .muse, .museFNIRS, .museEEG, .museFNIRSEEG: true
         case .mendiNIRS, .mendiEEG, .mendiSereniBrain, .cognitiveOnly: false
         }
+    }
+}
+
+func mendiDeviceOptions(mendiDetected: Bool, sereniBrainDetected: Bool) -> [CaptureDevice] {
+    switch (mendiDetected, sereniBrainDetected) {
+    case (true, true): [.mendiSereniBrain]
+    case (true, false): [.mendiNIRS]
+    case (false, true): [.mendiEEG]
+    case (false, false): []
     }
 }
 

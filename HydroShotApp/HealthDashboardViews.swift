@@ -263,6 +263,20 @@ private enum DashboardMetric: String, CaseIterable, Identifiable {
     func formatted(_ value: Double?) -> String {
         BrainValueFormatting.string(value, suffix: suffix, decimals: suffix == "ratio" ? 2 : 1)
     }
+
+    func activityLevel(for value: Double?) -> Double? {
+        guard let value, value.isFinite else { return nil }
+        return switch self {
+        case .tissueOxygen, .bloodOxygen:
+            min(1, max(0, value / 100))
+        case .heartRate:
+            min(1, max(0, value / 180))
+        case .hbo2, .hbr:
+            0.5 + 0.5 * value / (abs(value) + 60)
+        default:
+            abs(value) / (abs(value) + (self == .hrv ? 100.0 : 1.0))
+        }
+    }
 }
 
 private enum DashboardCategory: String, CaseIterable, Identifiable {
@@ -599,13 +613,15 @@ struct FullReviewDashboardScreen: View {
     let collectData: (UUID?) -> Void
     let openRecording: (UUID, UUID) -> Void
     let returnWelcome: () -> Void
+    let onProfileChange: (UUID) -> Void
 
     init(
         profileID: UUID? = nil, sessionID: UUID? = nil,
         openProfile: @escaping (UUID) -> Void,
         collectData: @escaping (UUID?) -> Void,
         openRecording: @escaping (UUID, UUID) -> Void,
-        returnWelcome: @escaping () -> Void
+        returnWelcome: @escaping () -> Void,
+        onProfileChange: @escaping (UUID) -> Void = { _ in }
     ) {
         _selectedProfileID = State(initialValue: profileID)
         _selectedSessionID = State(initialValue: sessionID)
@@ -613,6 +629,7 @@ struct FullReviewDashboardScreen: View {
         self.collectData = collectData
         self.openRecording = openRecording
         self.returnWelcome = returnWelcome
+        self.onProfileChange = onProfileChange
     }
 
     private var navigationActions: ReviewNavigationActions {
@@ -702,7 +719,10 @@ struct FullReviewDashboardScreen: View {
                 ReviewBottomNavigation(actions: navigationActions)
             }
         }
-        .onChange(of: selectedProfileID) { _, _ in showWeeklyTrends() }
+        .onChange(of: selectedProfileID) { _, profileID in
+            if let profileID { onProfileChange(profileID) }
+            showWeeklyTrends()
+        }
         .sheet(isPresented: $showingProfileSelection) {
             NavigationStack {
                 List(profiles) { profile in
@@ -1219,8 +1239,11 @@ private struct DashboardCategoryCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
-                MonochromeBrain(color: category.color)
-                    .frame(width: 64, height: 54)
+                DashboardCategoryGraphic(
+                    category: category,
+                    level: categoryActivityLevel(category, metrics: sessions.last?.summaryMetrics)
+                )
+                .frame(width: 64, height: 54)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(category.title)
                         .font(.headline)
@@ -1396,6 +1419,30 @@ private struct MonochromeBrain: View {
     }
 }
 
+private struct DashboardCategoryGraphic: View {
+    let category: DashboardCategory
+    let level: Double?
+
+    var body: some View {
+        if category == .cardiovascular {
+            SystemicHeartImage(level: level)
+        } else {
+            MonochromeBrain(color: category.color)
+        }
+    }
+}
+
+private func categoryActivityLevel(
+    _ category: DashboardCategory,
+    metrics: SessionSummaryMetrics?
+) -> Double? {
+    let levels = category.metrics.compactMap { metric in
+        metric.activityLevel(for: metric.value(in: metrics))
+    }
+    guard !levels.isEmpty else { return nil }
+    return levels.reduce(0, +) / Double(levels.count)
+}
+
 private struct DashboardSparkline: View {
     let sessions: [DashboardSession]
     let metrics: [DashboardMetric]
@@ -1461,8 +1508,11 @@ private struct DashboardCategoryDetail: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     HStack(spacing: 12) {
-                        MonochromeBrain(color: category.color)
-                            .frame(width: 88, height: 72)
+                        DashboardCategoryGraphic(
+                            category: category,
+                            level: categoryActivityLevel(category, metrics: sessions.last?.summaryMetrics)
+                        )
+                        .frame(width: 88, height: 72)
                         VStack(alignment: .leading, spacing: 5) {
                             Text(category.title)
                                 .font(.title2.bold())
@@ -1529,25 +1579,14 @@ private struct DashboardCategoryDetail: View {
                         )
                     },
                     title: metric.title, color: metric.color, brainHeight: 75,
-                    level: { value in
-                        guard let value, value.isFinite else { return nil }
-                        switch metric {
-                        case .tissueOxygen, .bloodOxygen:
-                            return min(1, max(0, value / 100))
-                        case .heartRate:
-                            return min(1, max(0, value / 180))
-                        case .hbo2, .hbr:
-                            return 0.5 + 0.5 * value / (abs(value) + 60)
-                        default:
-                            let magnitude = abs(value)
-                            let scale = metric == .hrv ? 100.0 : 1.0
-                            return magnitude / (magnitude + scale)
-                        }
-                    },
+                    visualization: category == .cardiovascular ? .heart : .brain,
+                    level: { metric.activityLevel(for: $0) },
                     formatted: metric.formatted,
                     select: openRecording
                 )
-                Text("Whole-recording values illustrated in both frontal ROIs; not a spatial map.")
+                Text(category == .cardiovascular
+                     ? "Whole-recording systemic values shown with a heart indicator; not a brain map."
+                     : "Whole-recording values illustrated in both frontal ROIs; not a spatial map.")
                     .font(.caption2).foregroundStyle(.secondary)
             }
             DashboardLineChart(observations: available, metric: metric)

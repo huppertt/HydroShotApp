@@ -65,8 +65,14 @@ struct ContentView: View {
     @Query(sort: \ParticipantSession.startedAt) private var participantSessions: [ParticipantSession]
     @Query(sort: \RecordingSession.startedAt) private var recordings: [RecordingSession]
     @Query(sort: \HydroShotDrinkLog.loggedAt) private var drinkLogs: [HydroShotDrinkLog]
+    @AppStorage("BrainWave.selectedProfileID") private var selectedProfileIDString = ""
     @State private var path: [AppRoute] = []
     @State private var sessionErrorMessage: String?
+
+    private var selectedProfile: ParticipantProfile? {
+        guard let id = UUID(uuidString: selectedProfileIDString) else { return nil }
+        return profile(withID: id)
+    }
 
     private var badgeCatalog: [UUID: [ProfileBadge]] {
         Dictionary(uniqueKeysWithValues: profiles.map { profile in
@@ -77,21 +83,42 @@ struct ContentView: View {
     var body: some View {
         NavigationStack(path: $path) {
             WelcomeScreen(
-                collect: { path.append(.profiles) },
+                selectedProfile: selectedProfile,
+                collect: {
+                    if let selectedProfile {
+                        path.append(.devices(selectedProfile.id))
+                    } else {
+                        path.append(.profiles)
+                    }
+                },
                 review: { path.append(.review) },
-                logDrink: { path.append(.drinkProfiles) }
+                logDrink: {
+                    if let selectedProfile {
+                        path.append(.drinkLog(selectedProfile.id))
+                    } else {
+                        path.append(.drinkProfiles)
+                    }
+                },
+                changeProfile: { path.append(.profiles) }
             )
             .navigationDestination(for: AppRoute.self) { route in
                 Group {
                 switch route {
                 case .profiles:
                     ProfilePickerScreen { profile in
+                        setSelectedProfile(profile)
                         path.append(.devices(profile.id))
                     }
                 case .drinkProfiles:
                     DrinkProfileSelectionScreen(
-                        onSelect: { profile in path.append(.drinkLog(profile.id)) },
-                        onCreateProfile: { profile in path.append(.drinkLog(profile.id)) }
+                        onSelect: { profile in
+                            setSelectedProfile(profile)
+                            path.append(.drinkLog(profile.id))
+                        },
+                        onCreateProfile: { profile in
+                            setSelectedProfile(profile)
+                            path.append(.drinkLog(profile.id))
+                        }
                     )
                 case .drinkLog(let profileID):
                     if let profile = profile(withID: profileID) {
@@ -103,12 +130,20 @@ struct ContentView: View {
                     }
                 case .review:
                     FullReviewDashboardScreen(
+                        profileID: selectedProfile?.id,
                         openProfile: { profileID in path.append(.profile(profileID)) },
                         collectData: { profileID in
-                            path.append(profileID.map { .devices($0) } ?? .profiles)
+                            guard let profileID else {
+                                path.append(.profiles)
+                                return
+                            }
+                            path.append(.devices(profileID))
                         },
                         openRecording: { profileID, recordingID in path.append(.recordingReview(profileID, recordingID)) },
-                        returnWelcome: { path.removeAll() }
+                        returnWelcome: { path.removeAll() },
+                        onProfileChange: { profileID in
+                            selectedProfileIDString = profileID.uuidString
+                        }
                     )
                 case .devices(let profileID):
                     if let profile = profile(withID: profileID) {
@@ -586,7 +621,10 @@ struct ContentView: View {
                                 path.append(selectedProfileID.map { .devices($0) } ?? .profiles)
                             },
                             openRecording: { profileID, recordingID in path.append(.recordingReview(profileID, recordingID)) },
-                            returnWelcome: { path.removeAll() }
+                            returnWelcome: { path.removeAll() },
+                            onProfileChange: { selectedProfileID in
+                                selectedProfileIDString = selectedProfileID.uuidString
+                            }
                         )
                     } else {
                         missingProfile
@@ -594,6 +632,9 @@ struct ContentView: View {
                 case .profile(let profileID):
                     if let profile = profile(withID: profileID) {
                         ProfileDetailScreen(profile: profile) {
+                            if selectedProfileIDString == profileID.uuidString {
+                                selectedProfileIDString = ""
+                            }
                             path.removeAll()
                         }
                     } else {
@@ -607,6 +648,14 @@ struct ContentView: View {
             }
         }
         .environment(\.profileBadgeCatalog, badgeCatalog)
+        .onChange(of: profiles.map(\.id)) { _, profileIDs in
+            guard let selectedID = UUID(uuidString: selectedProfileIDString),
+                  !profileIDs.contains(selectedID)
+            else {
+                return
+            }
+            selectedProfileIDString = ""
+        }
         .tint(AppPalette.cyan)
         .preferredColorScheme(.dark)
         .alert("Session setup", isPresented: Binding(
@@ -629,6 +678,10 @@ struct ContentView: View {
 
     private func profile(withID id: UUID) -> ParticipantProfile? {
         profiles.first { $0.id == id }
+    }
+
+    private func setSelectedProfile(_ profile: ParticipantProfile) {
+        selectedProfileIDString = profile.id.uuidString
     }
 
     private func liveQualityContext(profileID: UUID, device: CaptureDevice) -> (passed: Bool, warning: String) {
@@ -725,9 +778,11 @@ struct ContentView: View {
 }
 
 private struct WelcomeScreen: View {
+    let selectedProfile: ParticipantProfile?
     let collect: () -> Void
     let review: () -> Void
     let logDrink: () -> Void
+    let changeProfile: () -> Void
 
     var body: some View {
         ZStack {
@@ -741,6 +796,18 @@ private struct WelcomeScreen: View {
                             .foregroundStyle(.secondary)
                     }
                     .padding(.top, 24)
+
+                    if let selectedProfile {
+                        HStack(spacing: 12) {
+                            ProfileNameLabel(name: selectedProfile.name, profileID: selectedProfile.id)
+                                .font(.headline)
+                            Spacer()
+                            Button("Change profile", action: changeProfile)
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .padding()
+                        .background(AppPalette.card, in: RoundedRectangle(cornerRadius: 14))
+                    }
 
                     Image("BrainViewer_Welcome")
                         .resizable()

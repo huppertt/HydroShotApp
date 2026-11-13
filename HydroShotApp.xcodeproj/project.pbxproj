@@ -465,7 +465,7 @@
 /* Begin XCLocalSwiftPackageReference section */
 		FEED00000000000000000002 /* XCLocalSwiftPackageReference "../../fNIRS_iOS/MuseKit" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = ../../fNIRS_iOS/MuseKit;
+			relativePath = ../../../VSCode/fNIRS_iOS/MuseKit;
 		};
 		FEED00000000000000000005 /* XCLocalSwiftPackageReference "MendiSereniBrainKit" */ = {
 			isa = XCLocalSwiftPackageReference;

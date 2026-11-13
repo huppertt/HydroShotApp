@@ -1,5 +1,6 @@
 import Foundation
 import MuseKit
+import MendiSereniBrainKit
 
 struct SessionSummaryMetrics: Codable {
     static let currentSchemaVersion = 5
@@ -126,6 +127,7 @@ enum SessionSummaryAnalyzer {
 
     private struct EEGSignals {
         let channels: [[Double]]
+        let qualityChannels: [[Double]]
         let sampleRate: Double
         let usesMicrovolts: Bool
     }
@@ -753,13 +755,29 @@ enum SessionSummaryAnalyzer {
             guard !channels.isEmpty else {
                 throw AnalysisError.invalidRecording("The Muse EEG file contains no recognized EEG electrodes.")
             }
-            return EEGSignals(channels: channels, sampleRate: museEEGSampleRate, usesMicrovolts: true)
+            return EEGSignals(
+                channels: channels.map {
+                    EEGSignalFilter.process(
+                        $0,
+                        sampleRateHz: museEEGSampleRate,
+                        outlierDeviationFloor: 100
+                    )
+                },
+                qualityChannels: channels,
+                sampleRate: museEEGSampleRate,
+                usesMicrovolts: true
+            )
         }
 
         guard let values = table.columns["value"], values.count >= 256 else {
             throw AnalysisError.invalidRecording("The SereniBrain EEG file contains too few samples.")
         }
-        return EEGSignals(channels: [values], sampleRate: sereniBrainSampleRate, usesMicrovolts: false)
+        return EEGSignals(
+            channels: [EEGSignalFilter.process(values, sampleRateHz: sereniBrainSampleRate)],
+            qualityChannels: [values],
+            sampleRate: sereniBrainSampleRate,
+            usesMicrovolts: false
+        )
     }
 
     private static func estimateCardiac(from signals: ChannelSignals, sampleRate: Double) -> CardiacEstimate? {
@@ -956,21 +974,27 @@ enum SessionSummaryAnalyzer {
     private static func estimateEEG(_ eeg: EEGSignals) -> EEGEstimate? {
         guard eeg.sampleRate >= 64, !eeg.channels.isEmpty else { return nil }
         let epochSize = Int(eeg.sampleRate.rounded())
-        let epochCount = (eeg.channels.map(\.count).min() ?? 0) / epochSize
+        let epochCount = (min(
+            eeg.channels.map(\.count).min() ?? 0,
+            eeg.qualityChannels.map(\.count).min() ?? 0
+        )) / epochSize
         guard epochCount > 0 else { return nil }
         var channelRatios: [(alpha: [Double], beta: [Double])] = eeg.channels.map { _ in ([], []) }
         var acceptedEpochs = 0
 
         for epoch in 0..<epochCount {
             let start = epoch * epochSize
-            let segments = eeg.channels.map {
+            let qualitySegments = eeg.qualityChannels.map {
                 Array($0[start..<(start + epochSize)])
             }
-            guard segments.allSatisfy({ isUsableEEGEpoch($0, usesMicrovolts: eeg.usesMicrovolts) }) else {
+            guard qualitySegments.allSatisfy({
+                isUsableEEGEpoch($0, usesMicrovolts: eeg.usesMicrovolts)
+            }) else {
                 continue
             }
             acceptedEpochs += 1
-            for (channelIndex, segment) in segments.enumerated() {
+            for (channelIndex, channel) in eeg.channels.enumerated() {
+                let segment = Array(channel[start..<(start + epochSize)])
                 let powers = eegBandPowers(segment, sampleRate: eeg.sampleRate)
                 guard powers.delta > 1e-12 else { continue }
                 channelRatios[channelIndex].alpha.append(powers.alpha / powers.delta)
@@ -1140,11 +1164,17 @@ enum SessionSummaryAnalyzer {
 
 enum OpticalCalibrationStore {
     static func key(for device: CaptureDevice) -> String {
+        if device == .mendiSereniBrain {
+            return "HydroShotApp.opticalCalibration.brainRecorder.20261112"
+        }
         let family = device.usesMuseKit ? "muse" : "mendi"
         return "HydroShotApp.opticalCalibration.pairedRest20261104.\(family)"
     }
 
-    // Independent first-five-minute fits; the 42/18 uM reference is assumed, not measured.
+    private static let previouslySharedMendiKey =
+        "HydroShotApp.opticalCalibration.pairedRest20261104.mendi"
+
+    // The concentration reference is assumed, not measured.
     private static let measuredMendiCalibration = ProvisionalOpticalCalibration(
         scatteringByWavelength: [
             "660": 0.02978205112274307,
@@ -1167,14 +1197,36 @@ enum OpticalCalibrationStore {
         identifier: "paired-rest-20261104-v1-muse"
     )
 
+    private static let measuredBrainRecorderCalibration = ProvisionalOpticalCalibration(
+        scatteringByWavelength: [
+            "660": 0.028784340443536588,
+            "805": 0.14227338582376714,
+        ],
+        calibratedAt: Date(timeIntervalSince1970: 1_794_503_843),
+        assumedHbO2Micromolar: 42.0,
+        assumedHbRMicromolar: 18.0,
+        identifier: "brain-recorder-rest-20261112-v1"
+    )
+
     static func load(for device: CaptureDevice) throws -> ProvisionalOpticalCalibration? {
         guard device.includesFNIRS else { return nil }
-        guard let data = UserDefaults.standard.data(forKey: key(for: device)) else {
-            return device.usesMuseKit ? measuredMuseCalibration : measuredMendiCalibration
+        let calibrationKey = key(for: device)
+        if let data = UserDefaults.standard.data(forKey: calibrationKey) {
+            let calibration = try JSONDecoder().decode(ProvisionalOpticalCalibration.self, from: data)
+            try validate(calibration, for: device)
+            return calibration
         }
-        let calibration = try JSONDecoder().decode(ProvisionalOpticalCalibration.self, from: data)
-        try validate(calibration, for: device)
-        return calibration
+
+        if device == .mendiSereniBrain,
+           let previousCalibration = UserDefaults.standard.data(forKey: previouslySharedMendiKey) {
+            let calibration = try JSONDecoder().decode(ProvisionalOpticalCalibration.self, from: previousCalibration)
+            try validate(calibration, for: device)
+            UserDefaults.standard.set(previousCalibration, forKey: calibrationKey)
+            return calibration
+        }
+
+        if device.usesMuseKit { return measuredMuseCalibration }
+        return device == .mendiSereniBrain ? measuredBrainRecorderCalibration : measuredMendiCalibration
     }
 
     static func save(_ calibration: ProvisionalOpticalCalibration, for device: CaptureDevice) throws {
