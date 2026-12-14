@@ -15,8 +15,7 @@ For the developer handover, see the [architecture and screen guide](Documentatio
 
 Copyright (c) 2026 Theodore Huppert.
 
-This project is licensed under the [GNU Lesser General Public License, version 3](LICENSE).
-The LGPL incorporates the [GNU General Public License, version 3](COPYING).
+This project is licensed under the [BSD 3-Clause License](LICENSE).
 Third-party components may have separate terms; see the architecture guide's
 notes on MuseKit and OpenMuse before redistribution.
 
