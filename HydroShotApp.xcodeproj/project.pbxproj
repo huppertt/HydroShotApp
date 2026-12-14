@@ -147,7 +147,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				CAFE00000000000000000002 /* XCRemoteSwiftPackageReference "ZIPFoundation" */,
-				FEED00000000000000000002 /* XCLocalSwiftPackageReference "../../../VSCode/fNIRS_iOS/MuseKit" */,
+				FEED00000000000000000002 /* XCLocalSwiftPackageReference "MuseKit" */,
 				FEED00000000000000000005 /* XCLocalSwiftPackageReference "MendiSereniBrainKit" */,
 			);
 			preferredProjectObjectVersion = 90;
@@ -479,9 +479,9 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
-		FEED00000000000000000002 /* XCLocalSwiftPackageReference "../../../VSCode/fNIRS_iOS/MuseKit" */ = {
+		FEED00000000000000000002 /* XCLocalSwiftPackageReference "MuseKit" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = ../../../VSCode/fNIRS_iOS/MuseKit;
+			relativePath = MuseKit;
 		};
 		FEED00000000000000000005 /* XCLocalSwiftPackageReference "MendiSereniBrainKit" */ = {
 			isa = XCLocalSwiftPackageReference;
@@ -495,7 +495,7 @@
 			repositoryURL = "https://github.com/weichsel/ZIPFoundation.git";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 0.9.20;
+				minimumVersion = 0.9.21;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
@@ -508,7 +508,7 @@
 		};
 		FEED00000000000000000003 /* MuseKit */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = FEED00000000000000000002 /* XCLocalSwiftPackageReference "../../../VSCode/fNIRS_iOS/MuseKit" */;
+			package = FEED00000000000000000002 /* XCLocalSwiftPackageReference "MuseKit" */;
 			productName = MuseKit;
 		};
 		FEED00000000000000000006 /* MendiSereniBrainKit */ = {

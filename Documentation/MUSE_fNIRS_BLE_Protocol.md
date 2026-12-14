@@ -3,9 +3,8 @@
 ## Scope and evidence
 
 This note describes the MUSE S (Athena) fNIRS BLE path implemented by MuseKit.
-The package is a local Swift package at
-[`MuseKit`](</Users/theodorehuppert/VSCode/fNIRS_iOS/MuseKit>), referenced by
-the app project as `../../../VSCode/fNIRS_iOS/MuseKit`. The package mirrors the
+The package is a local Swift package at [`MuseKit`](../MuseKit/), referenced by
+the app project within this repository. The package mirrors the
 OpenMuse Python implementation. Its protocol implementation is in
 `Sources/MuseKit/MuseBLEProtocol.swift`, `MuseCentralManager.swift`,
 `MusePacketParser.swift`, `MuseSensorConfig.swift`, and `MuseSampleDecoder.swift`.

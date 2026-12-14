@@ -73,8 +73,8 @@ flowchart LR
 | --- | --- |
 | iOS application | [HydroShotApp.xcodeproj](../HydroShotApp.xcodeproj/project.pbxproj), scheme/target `HydroShotApp`; [MyApp.swift](../HydroShotApp/MyApp.swift) creates the SwiftUI `WindowGroup` and SwiftData container. |
 | Mendi + SereniBrain | [MendiSereniBrainKit](../MendiSereniBrainKit/Package.swift) is **inside** this repository; package product `MendiSereniBrainKit`. Mendi is the optical board; SereniBrain is the separate EEG board. The app combines them as Brain Recorder when both are available. |
-| MUSE | `MuseKit` is a **separate local Swift package**, not included in this repository. The current project references `../../../VSCode/fNIRS_iOS/MuseKit` relative to the project directory. On the original machine this resolves under `~/VSCode/fNIRS_iOS/MuseKit`. The recipient needs a copy of the exact compatible source and must restore or update this reference in Xcode. Do not silently substitute a different package/version. |
-| ZIPFoundation | Remote Swift package [pinned in Package.resolved](../HydroShotApp.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved) to version `0.9.20`, revision `22787ffb59de99e5dc1fbfe80b19c97a904ad48d`; used by `ProfileDataPackage` to create profile ZIP archives. A package cache is machine-local, not part of this repository. |
+| MUSE | [MuseKit](../MuseKit/Package.swift) is a local Swift package inside this repository, referenced by the project as `MuseKit`. It contains the source and tests copied from the original shared package, including its local changes. |
+| ZIPFoundation | Remote Swift package [pinned in Package.resolved](../HydroShotApp.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved) to version `0.9.21`, revision `e7048f0569f0ba37df26f8357f560b9d25e9a284`; used by `ProfileDataPackage` to create profile ZIP archives. A package cache is machine-local, not part of this repository. |
 | Apple frameworks | SwiftUI and SwiftData for UI/persistence, CoreBluetooth for BLE, Network for local transfer, UIKit for platform UI/PDF sharing. The Bluetooth usage description is in the Xcode project; local-network and Bonjour declarations are in [ExportInfo.plist](../ExportInfo.plist). Hardware behavior cannot be validated by simulator alone. |
 | Assets | [Assets.xcassets](../HydroShotApp/Assets.xcassets) contains the app icon, branding, brain/head illustrations and task artwork. SwiftUI also draws charts, overlays and the heart. These images are visualizations, not measured anatomical scans. |
 
@@ -112,12 +112,18 @@ objects, not per-screen mock devices. The app requests the chosen modalities
 when starting capture. Check connection, lifecycle, timers, backgrounding and
 stop/error paths when changing ownership.
 
-On the handover snapshot, the external MuseKit is under a Git checkout whose
-HEAD is `2bf4c3f1ce660fd76db06f1c7a66b120870e79bf`, **but its MuseKit source
-and test files have uncommitted changes**. That commit alone does not reproduce
-the code used here. Preserve and transfer the exact modified package source
-with appropriate authorization, or commit/version those changes in its own
-repository before handover. This app's ZIPFoundation pin does not pin MuseKit.
+The in-repository MuseKit was copied from an external checkout at HEAD
+`2bf4c3f1ce660fd76db06f1c7a66b120870e79bf`, including uncommitted source and
+test changes that were present there. That commit alone does not reproduce this
+copy. The two copies are independent: changes in one are not automatically
+applied to the other. The app repository's history, not the ZIPFoundation pin,
+now versions this copy.
+
+MuseKit identifies portions of its protocol/parser implementation as ports of
+[OpenMuse](https://github.com/DominiqueMakowski/OpenMuse). The local OpenMuse
+package metadata declares an MIT classifier, but the inspected source did not
+include a license text or copyright notice. Confirm the applicable license and
+attribution requirements before redistributing this package.
 
 ## 3. Screens and navigation
 
@@ -414,10 +420,10 @@ unrecognized or malformed traffic as a separate validation concern.
 See [package README](../MendiSereniBrainKit/README.md) and
 [package tests](../MendiSereniBrainKit/Tests/MendiSereniBrainKitTests/MendiSereniBrainKitTests.swift).
 
-### MuseKit (external checkout required)
+### MuseKit
 
 The app integrates through `MuseManager`, not directly through individual BLE
-parsers. Look in the external package's `Sources/MuseKit/`:
+parsers. Look in [MuseKit/Sources/MuseKit](../MuseKit/Sources/MuseKit/):
 
 | File(s) | Responsibility |
 | --- | --- |
@@ -427,16 +433,17 @@ parsers. Look in the external package's `Sources/MuseKit/`:
 | `MuseSignalQuality.swift` | MUSE-specific contact/quality and optical-calibration estimators used by the app. |
 | `MuseDSP.swift`, `MuseRealtimeProcessing.swift`, `MuseKalmanGLM.swift` | DSP and optional realtime/model processing facilities; distinguish package facilities from the separate app `TaskGLMAnalyzer`. |
 
-The package may also be used by other apps; changes there can affect them. Capture
-its exact version/revision separately during handover. Protocol handling,
-recording units, EEG channel names, optical mappings and time axes are integration
-contracts, not implementation details that can be changed independently.
+The original external package may also be used by other apps, but this repository
+contains a separate copy. Protocol handling, recording units, EEG channel names,
+optical mappings and time axes are integration contracts, not implementation details
+that can be changed independently.
 
 ## 9. Build, test and handover checklist
 
-1. Provide the repository **and** the compatible external MuseKit source.
-   Restore the project's local MuseKit reference; resolve ZIPFoundation at the
-   committed pin. Do not assume DerivedData or a local SwiftPM cache transfers.
+1. Provide the repository with both local Swift packages, and resolve
+   ZIPFoundation at the committed pin. Do not assume DerivedData or a local
+   SwiftPM cache transfers. Confirm OpenMuse attribution and redistribution
+   requirements before sharing MuseKit.
 2. Use Xcode with an iOS SDK compatible with the target settings. Check the
    resolved app/test deployment targets and set a development team/provisioning
    appropriate for the recipient's device. The previously used Xcode 26.1.1
@@ -450,13 +457,15 @@ contracts, not implementation details that can be changed independently.
    swift test --package-path MendiSereniBrainKit \
      --build-path /tmp/BrainViewer-MendiSereniBrainKit-Test
 
+   swift test --package-path MuseKit \
+     --build-path /tmp/BrainViewer-MuseKit-Test
+
    xcodebuild -project HydroShotApp.xcodeproj -scheme HydroShotApp \
      -destination 'id=<simulator-or-device-UDID>' \
      -only-testing:HydroShotAppTests test
    ```
 
-   The external MuseKit has its own tests; run them against the exact package
-   handed over. If Xcode reports stale missing `.pcm` files, retry with a fresh
+   If Xcode reports stale missing `.pcm` files, retry with a fresh
    isolated derived-data/module-cache directory rather than deleting shared
    caches. If a package product is missing, verify package resolution, pin,
    connectivity and the local package path before changing dependencies.

@@ -5,11 +5,27 @@ sessions. Brain Wave is the drink/product name shown in the app; it is not the a
 
 The app is built with SwiftUI and SwiftData. Device capture and signal-quality estimators
 for Mendi and SereniBrain live in the local `MendiSereniBrainKit` package; Muse support is
-provided by the local MuseKit package referenced by the Xcode project.
+provided by the local `MuseKit` package. Both packages are in this repository.
 The welcome, live, review, and recording-summary screens share the Brain Viewer /
 Brain Wave branding header.
 
 For the developer handover, see the [architecture and screen guide](Documentation/Developer_Architecture_Guide.md).
+
+## License
+
+Copyright (c) 2026 Theodore Huppert.
+
+This project is licensed under the [GNU Lesser General Public License, version 3](LICENSE).
+The LGPL incorporates the [GNU General Public License, version 3](COPYING).
+Third-party components may have separate terms; see the architecture guide's
+notes on MuseKit and OpenMuse before redistribution.
+
+## Acknowledgments
+
+MuseKit builds on [OpenMuse](https://github.com/DominiqueMakowski/OpenMuse).
+We also thank [amused-Py](https://github.com/Amused-EEG/amused-py) for identifying
+the communication protocol and [AbosaSzakal's parser](https://github.com/AbosaSzakal/MuseAthenaDataformatParser)
+for documenting the data structure.
 
 ## Project map
 
@@ -30,6 +46,7 @@ For the developer handover, see the [architecture and screen guide](Documentatio
 | `HydroShotApp/LocalProfileTransfer.swift` | Temporary Wi-Fi-only HTTP download server, access code, timeouts, and cleanup. |
 | `HydroShotApp/ProfileTransferView.swift` | Private-network consent and step-by-step computer download instructions. |
 | `MendiSereniBrainKit/` | Local Swift package for Mendi fNIRS and SereniBrain EEG Bluetooth capture and quality estimation. |
+| `MuseKit/` | Local Swift package for Muse Athena Bluetooth capture, decoding and signal quality. |
 
 ## Main data flow
 
@@ -116,14 +133,14 @@ A grouped area passes only when every required contact in it has a passing resul
 Missing measurements are reported as unavailable. Grouping is display-only: recorded
 samples, per-channel quality estimation, and the overall quality gate are unchanged.
 
-Battery handling resides in the shared local MuseKit dependency. It reads standard BLE
+Battery handling resides in the repository's local MuseKit package. It reads standard BLE
 Battery Level (`180F` / `2A19`) when exposed, Muse control-channel status (`"bp"` already in
 percent), and streamed battery packets (little-endian state of charge divided by 256,
 also already in percent). The worn Athena tested on November 3, 2026 exposed service
 `FE8D`, not `180F`; its control replies supplied a live battery percentage. Battery
 readings are cleared when connecting/disconnecting so a previous headset's level is not
-reused. The shared MuseKit source changes must accompany this app when moving it to
-another checkout or machine.
+reused. The repository's MuseKit is a copy of the previously shared package; changes
+in the original external package are not synchronized automatically.
 
 Initial Muse scans requested while CoreBluetooth is still initializing are retained
 and started when it becomes powered on; leaving the device screen cancels that request.
