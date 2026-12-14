@@ -12,20 +12,30 @@
 		FEED00000000000000000004 /* MendiSereniBrainKit in Frameworks */ = {isa = PBXBuildFile; productRef = FEED00000000000000000006 /* MendiSereniBrainKit */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		BEEF00000000000000000008 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 000000000000000000000000 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 000000000000000100000000;
+			remoteInfo = HydroShotApp;
+		};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXFileReference section */
-		BEEF00000000000000000001 /* HydroShotAppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = HydroShotAppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		000000000000000000000120 /* HydroShotApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = HydroShotApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		BEEF00000000000000000001 /* HydroShotAppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = HydroShotAppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
-		BEEF00000000000000000002 /* HydroShotAppTests */ = {
-			isa = PBXFileSystemSynchronizedRootGroup;
-			path = HydroShotAppTests;
-			sourceTree = "<group>";
-		};
 		000000000000000000000010 /* HydroShotApp */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = HydroShotApp;
+			sourceTree = "<group>";
+		};
+		BEEF00000000000000000002 /* HydroShotAppTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = HydroShotAppTests;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -37,6 +47,11 @@
 				CAFE00000000000000000001 /* ZIPFoundation in Frameworks */,
 				FEED00000000000000000001 /* MuseKit in Frameworks */,
 				FEED00000000000000000004 /* MendiSereniBrainKit in Frameworks */,
+			);
+		};
+		BEEF00000000000000000006 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			files = (
 			);
 		};
 /* End PBXFrameworksBuildPhase section */
@@ -63,18 +78,6 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		BEEF00000000000000000003 /* HydroShotAppTests */ = {
-			isa = PBXNativeTarget;
-			buildConfigurationList = BEEF00000000000000000004;
-			buildPhases = (BEEF00000000000000000005, BEEF00000000000000000006,);
-			buildRules = ();
-			dependencies = (BEEF00000000000000000007,);
-			fileSystemSynchronizedGroups = (BEEF00000000000000000002,);
-			name = HydroShotAppTests;
-			productName = HydroShotAppTests;
-			productReference = BEEF00000000000000000001;
-			productType = "com.apple.product-type.bundle.unit-test";
-		};
 		000000000000000100000000 /* HydroShotApp */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 000000000000000110000000 /* Build configuration list for PBXNativeTarget "HydroShotApp" */;
@@ -97,6 +100,26 @@
 			productName = MyApp;
 			productReference = 000000000000000000000120 /* HydroShotApp.app */;
 			productType = "com.apple.product-type.application";
+		};
+		BEEF00000000000000000003 /* HydroShotAppTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BEEF00000000000000000004 /* Build configuration list for PBXNativeTarget "HydroShotAppTests" */;
+			buildPhases = (
+				BEEF00000000000000000005 /* Sources */,
+				BEEF00000000000000000006 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				BEEF00000000000000000007 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				BEEF00000000000000000002 /* HydroShotAppTests */,
+			);
+			name = HydroShotAppTests;
+			productName = HydroShotAppTests;
+			productReference = BEEF00000000000000000001 /* HydroShotAppTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
 		};
 /* End PBXNativeTarget section */
 
@@ -123,8 +146,8 @@
 			mainGroup = 000000000000000000000001;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				CAFE00000000000000000002 /* ZIPFoundation */,
-				FEED00000000000000000002 /* XCLocalSwiftPackageReference "../../fNIRS_iOS/MuseKit" */,
+				CAFE00000000000000000002 /* XCRemoteSwiftPackageReference "ZIPFoundation" */,
+				FEED00000000000000000002 /* XCLocalSwiftPackageReference "../../../VSCode/fNIRS_iOS/MuseKit" */,
 				FEED00000000000000000005 /* XCLocalSwiftPackageReference "MendiSereniBrainKit" */,
 			);
 			preferredProjectObjectVersion = 90;
@@ -147,73 +170,27 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
-		BEEF00000000000000000005 = {isa = PBXSourcesBuildPhase; files = (); };
 		000000000000000120000000 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			files = (
+			);
+		};
+		BEEF00000000000000000005 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			files = (
 			);
 		};
 /* End PBXSourcesBuildPhase section */
 
-/* Begin PBXFrameworksBuildPhase section */
-		BEEF00000000000000000006 = {isa = PBXFrameworksBuildPhase; files = (); };
-/* End PBXFrameworksBuildPhase section */
-
-/* Begin PBXContainerItemProxy section */
-		BEEF00000000000000000008 = {
-			isa = PBXContainerItemProxy;
-			containerPortal = 000000000000000000000000;
-			proxyType = 1;
-			remoteGlobalIDString = 000000000000000100000000;
-			remoteInfo = HydroShotApp;
-		};
-/* End PBXContainerItemProxy section */
-
 /* Begin PBXTargetDependency section */
-		BEEF00000000000000000007 = {
+		BEEF00000000000000000007 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			target = 000000000000000100000000;
-			targetProxy = BEEF00000000000000000008;
+			target = 000000000000000100000000 /* HydroShotApp */;
+			targetProxy = BEEF00000000000000000008 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
-		BEEF00000000000000000009 = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = R75KQ3V95G;
-				BUNDLE_LOADER = "$(TEST_HOST)";
-				GENERATE_INFOPLIST_FILE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 26.6;
-				PRODUCT_BUNDLE_IDENTIFIER = com.huppert.NIRS-EEG.Tests;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SDKROOT = iphoneos;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/HydroShotApp.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/HydroShotApp";
-			};
-			name = Debug;
-		};
-		BEEF0000000000000000000A = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = R75KQ3V95G;
-				BUNDLE_LOADER = "$(TEST_HOST)";
-				GENERATE_INFOPLIST_FILE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 26.6;
-				PRODUCT_BUNDLE_IDENTIFIER = com.huppert.NIRS-EEG.Tests;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SDKROOT = iphoneos;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/HydroShotApp.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/HydroShotApp";
-			};
-			name = Release;
-		};
 		000000000000000011000000 /* Debug configuration for PBXProject "HydroShotApp" */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -371,10 +348,10 @@
 				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphoneos*]" = UIStatusBarStyleDefault;
 				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphonesimulator*]" = UIStatusBarStyleDefault;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
-				IPHONEOS_DEPLOYMENT_TARGET = 26.6;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.1;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
-				MARKETING_VERSION = 1.2;
+				MARKETING_VERSION = 1.3;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.huppert.NIRS-EEG";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -416,10 +393,10 @@
 				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphoneos*]" = UIStatusBarStyleDefault;
 				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphonesimulator*]" = UIStatusBarStyleDefault;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
-				IPHONEOS_DEPLOYMENT_TARGET = 26.6;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.1;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
-				MARKETING_VERSION = 1.2;
+				MARKETING_VERSION = 1.3;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.huppert.NIRS-EEG";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -436,14 +413,45 @@
 			};
 			name = Release;
 		};
+		BEEF00000000000000000009 /* Debug configuration for PBXNativeTarget "HydroShotAppTests" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = R75KQ3V95G;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.1;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.huppert.NIRS-EEG.Tests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/HydroShotApp.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/HydroShotApp";
+			};
+			name = Debug;
+		};
+		BEEF0000000000000000000A /* Release configuration for PBXNativeTarget "HydroShotAppTests" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = R75KQ3V95G;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.1;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.huppert.NIRS-EEG.Tests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/HydroShotApp.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/HydroShotApp";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		BEEF00000000000000000004 = {
-			isa = XCConfigurationList;
-			buildConfigurations = (BEEF00000000000000000009, BEEF0000000000000000000A,);
-			defaultConfigurationName = Release;
-		};
 		000000000000000010000000 /* Build configuration list for PBXProject "HydroShotApp" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -460,10 +468,18 @@
 			);
 			defaultConfigurationName = Release;
 		};
+		BEEF00000000000000000004 /* Build configuration list for PBXNativeTarget "HydroShotAppTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BEEF00000000000000000009 /* Debug configuration for PBXNativeTarget "HydroShotAppTests" */,
+				BEEF0000000000000000000A /* Release configuration for PBXNativeTarget "HydroShotAppTests" */,
+			);
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
-		FEED00000000000000000002 /* XCLocalSwiftPackageReference "../../fNIRS_iOS/MuseKit" */ = {
+		FEED00000000000000000002 /* XCLocalSwiftPackageReference "../../../VSCode/fNIRS_iOS/MuseKit" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = ../../../VSCode/fNIRS_iOS/MuseKit;
 		};
@@ -473,15 +489,26 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		CAFE00000000000000000002 /* XCRemoteSwiftPackageReference "ZIPFoundation" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/weichsel/ZIPFoundation.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 0.9.20;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
 		CAFE00000000000000000003 /* ZIPFoundation */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = CAFE00000000000000000002 /* ZIPFoundation */;
+			package = CAFE00000000000000000002 /* XCRemoteSwiftPackageReference "ZIPFoundation" */;
 			productName = ZIPFoundation;
 		};
 		FEED00000000000000000003 /* MuseKit */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = FEED00000000000000000002 /* XCLocalSwiftPackageReference "../../fNIRS_iOS/MuseKit" */;
+			package = FEED00000000000000000002 /* XCLocalSwiftPackageReference "../../../VSCode/fNIRS_iOS/MuseKit" */;
 			productName = MuseKit;
 		};
 		FEED00000000000000000006 /* MendiSereniBrainKit */ = {
@@ -490,13 +517,6 @@
 			productName = MendiSereniBrainKit;
 		};
 /* End XCSwiftPackageProductDependency section */
-/* Begin XCRemoteSwiftPackageReference section */
-		CAFE00000000000000000002 /* ZIPFoundation */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/weichsel/ZIPFoundation.git";
-			requirement = {kind = upToNextMajorVersion; minimumVersion = 0.9.20; };
-		};
-/* End XCRemoteSwiftPackageReference section */
 	};
 	rootObject = 000000000000000000000000 /* Project object */;
 }

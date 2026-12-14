@@ -9,6 +9,8 @@ provided by the local MuseKit package referenced by the Xcode project.
 The welcome, live, review, and recording-summary screens share the Brain Viewer /
 Brain Wave branding header.
 
+For the developer handover, see the [architecture and screen guide](Documentation/Developer_Architecture_Guide.md).
+
 ## Project map
 
 | File or directory | Responsibility |
